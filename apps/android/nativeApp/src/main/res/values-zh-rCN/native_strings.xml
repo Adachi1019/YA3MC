@@ -461,7 +461,6 @@
     <string name="native_about_build">源码提交：%1$s</string>
     <string name="native_about_platform">Android %1$s（API %2$d）· %3$s</string>
     <string name="native_about_repository">项目仓库</string>
-    <string name="native_about_upstream">基于上游 YAQMC/YAQMC-Android</string>
     <string name="native_update_failed">无法检查更新，请重试。</string>
     <string name="native_update_available">发现新版本：%1$s</string>
     <string name="native_update_latest">已是最新版本</string>

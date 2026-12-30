@@ -236,9 +236,6 @@ internal fun NativeAbout(model: NativeViewModel) {
                     NativeTextButton(onClick = {
                         model.openProjectLink(context, "https://github.com/Adachi1019/YA3MC")
                     }) { Text(stringResource(R.string.native_about_repository)) }
-                    NativeTextButton(onClick = {
-                        model.openProjectLink(context, "https://github.com/YAQMC/YAQMC-Android")
-                    }) { Text(stringResource(R.string.native_about_upstream)) }
                 }
             }
         }

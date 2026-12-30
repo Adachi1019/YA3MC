@@ -461,7 +461,6 @@
     <string name="native_about_build">Source commit: %1$s</string>
     <string name="native_about_platform">Android %1$s (API %2$d) · %3$s</string>
     <string name="native_about_repository">Project repository</string>
-    <string name="native_about_upstream">Forked from YAQMC/YAQMC-Android</string>
     <string name="native_update_failed">Could not check for updates. Please retry.</string>
     <string name="native_update_available">New version available: %1$s</string>
     <string name="native_update_latest">Up to date</string>
