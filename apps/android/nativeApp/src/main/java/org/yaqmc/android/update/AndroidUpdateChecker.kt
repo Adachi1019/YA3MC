@@ -4,6 +4,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import org.json.JSONArray
+import org.yaqmc.android.BuildConfig
 
 internal data class YaqmcVersion(
     val major: Int,
@@ -85,7 +86,13 @@ internal fun selectUpdate(
 
 internal class AndroidUpdateChecker(
     private val currentVersion: String,
+    private val repoSlug: String = BuildConfig.YA3MC_REPO_SLUG,
 ) {
+    private val releasesApi: String
+        get() = "https://api.github.com/repos/$repoSlug/releases?per_page=30&page=1"
+    private val latestReleaseUrl: String
+        get() = "https://github.com/$repoSlug/releases/latest"
+
     fun check(): AndroidUpdateResult {
         val current = YaqmcVersion.parse(currentVersion)
             ?: return AndroidUpdateResult.Error("The installed version is not valid SemVer")
@@ -95,8 +102,8 @@ internal class AndroidUpdateChecker(
                 ?.let(AndroidUpdateResult::Available)
                 ?: AndroidUpdateResult.NotAvailable
         }
-        // Fallback: read the zero-rate-limit /releases/latest HTTP 302 Location header
-        // when api.github.com is rate-limited (HTTP 403/429) or unreachable.
+        // Fallback: follow GitHub's zero-rate-limit /releases/latest redirect (also handles
+        // future username/repository renames automatically without shipping a new APK).
         val fallback = runCatching { fetchLatestReleaseRedirect() }
         if (fallback.isSuccess) {
             val candidate = fallback.getOrNull()
@@ -112,7 +119,7 @@ internal class AndroidUpdateChecker(
     }
 
     private fun fetchReleases(): List<ReleaseCandidate> {
-        val connection = URL(RELEASES_API).openConnection() as HttpURLConnection
+        val connection = URL(releasesApi).openConnection() as HttpURLConnection
         return try {
             connection.requestMethod = "GET"
             connection.connectTimeout = 10_000
@@ -142,7 +149,7 @@ internal class AndroidUpdateChecker(
             val tag = release.optString("tag_name")
             val version = YaqmcVersion.parse(tag) ?: continue
             val prerelease = release.optBoolean("prerelease")
-            val releaseUrl = release.optString("html_url").takeIf(::isProjectReleaseUrl) ?: continue
+            val releaseUrl = release.optString("html_url").takeIf { isProjectReleaseUrl(it, repoSlug) } ?: continue
             add(
                 ReleaseCandidate(
                     version = version,
@@ -156,7 +163,8 @@ internal class AndroidUpdateChecker(
     }
 
     private fun fetchLatestReleaseRedirect(): ReleaseCandidate? {
-        var url = LATEST_RELEASE_URL
+        var url = latestReleaseUrl
+        var trustedSlug = repoSlug
         repeat(3) {
             val connection = URL(url).openConnection() as HttpURLConnection
             try {
@@ -168,10 +176,21 @@ internal class AndroidUpdateChecker(
                 val code = connection.responseCode
                 val location = connection.getHeaderField("Location").orEmpty()
                 if (code in setOf(301, 302, 303, 307, 308) && location.isNotBlank()) {
-                    if (location.contains("/releases/tag/")) {
-                        val tag = location.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#')
+                    val nextUri = runCatching { URI(location) }.getOrNull() ?: return null
+                    if (nextUri.scheme != "https" || !nextUri.host.equals("github.com", ignoreCase = true) ||
+                        nextUri.port != -1 || nextUri.userInfo != null
+                    ) {
+                        return null
+                    }
+                    // If GitHub itself issued a permanent rename redirect for /releases/latest,
+                    // follow that exact new owner/repo slug for the subsequent /releases/tag/ hop.
+                    if (nextUri.path.endsWith("/releases/latest")) {
+                        extractSlugFromReleasesPath(nextUri.path)?.let { trustedSlug = it }
+                        url = location
+                    } else if (nextUri.path.contains("/releases/tag/")) {
+                        if (!isProjectReleaseUrl(location, trustedSlug)) return null
+                        val tag = nextUri.path.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#')
                         val version = YaqmcVersion.parse(tag) ?: return null
-                        if (!isProjectReleaseUrl(location)) return null
                         return ReleaseCandidate(
                             version = version,
                             versionName = tag.removePrefix("v"),
@@ -179,12 +198,9 @@ internal class AndroidUpdateChecker(
                             releaseUrl = location,
                             notes = "",
                         )
-                    }
-                    val nextUri = runCatching { URI(location) }.getOrNull() ?: return null
-                    if (nextUri.scheme != "https" || !nextUri.host.equals("github.com", ignoreCase = true)) {
+                    } else {
                         return null
                     }
-                    url = location
                 } else {
                     return null
                 }
@@ -196,20 +212,22 @@ internal class AndroidUpdateChecker(
     }
 
     companion object {
-        private const val RELEASES_API =
-            "https://api.github.com/repos/mankebi290/YA3MC/releases?per_page=30&page=1"
-        private const val LATEST_RELEASE_URL =
-            "https://github.com/mankebi290/YA3MC/releases/latest"
         private const val MAX_RESPONSE_CHARS = 2 * 1024 * 1024
         private const val MAX_NOTES_CHARS = 4_000
 
-        internal fun isProjectReleaseUrl(value: String): Boolean = runCatching {
+        internal fun extractSlugFromReleasesPath(path: String): String? {
+            val match = Regex("^/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/(?:latest|tag/.*)$")
+                .matchEntire(path)
+            return match?.groupValues?.get(1)
+        }
+
+        internal fun isProjectReleaseUrl(value: String, slug: String = BuildConfig.YA3MC_REPO_SLUG): Boolean = runCatching {
             val uri = URI(value)
             uri.scheme == "https" &&
                 uri.host.equals("github.com", ignoreCase = true) &&
                 uri.port == -1 &&
                 uri.userInfo == null &&
-                uri.path.startsWith("/mankebi290/YA3MC/releases/")
+                uri.path.startsWith("/$slug/releases/")
         }.getOrDefault(false)
     }
 }

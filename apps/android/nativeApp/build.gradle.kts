@@ -44,6 +44,35 @@ val buildCommit = (
 ).trim()
 require(buildCommit.matches(Regex("[0-9a-f]{40}"))) { "Cannot determine source commit" }
 
+// Derive GitHub owner/repo directly from git remote `origin` so forks and renamed repos
+// automatically get matching update checks and repository links without editing source code.
+fun parseGitHubSlug(remoteUrl: String): String? {
+  val cleaned = remoteUrl.trim().removeSuffix("/").removeSuffix(".git")
+  val httpsMatch = Regex("^https?://github\\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$", RegexOption.IGNORE_CASE)
+    .matchEntire(cleaned)
+  if (httpsMatch != null) return httpsMatch.groupValues[1]
+  val sshMatch = Regex("^git@github\\.com:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$", RegexOption.IGNORE_CASE)
+    .matchEntire(cleaned)
+  return sshMatch?.groupValues?.get(1)
+}
+
+val originRemoteUrl = runCatching {
+  providers.exec {
+    workingDir(repositoryRoot)
+    commandLine("git", "remote", "get-url", "origin")
+  }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+val appRepoSlug = (
+  providers.gradleProperty("ya3mc.repoSlug").orNull?.takeIf(String::isNotBlank)
+    ?: providers.environmentVariable("YA3MC_REPO_SLUG").orNull?.takeIf(String::isNotBlank)
+    ?: parseGitHubSlug(originRemoteUrl)
+    ?: "mankebi290/YA3MC"
+).trim()
+require(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").matches(appRepoSlug)) {
+  "Invalid GitHub repository slug: $appRepoSlug"
+}
+val appRepoUrl = "https://github.com/$appRepoSlug"
+
 // The standard Android signing properties stay private on this machine.
 val keystoreProperties = Properties().apply {
   rootProject.file("keystore.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
@@ -74,6 +103,8 @@ android {
     versionCode = appVersionCode
     versionName = appVersion
     buildConfigField("String", "YAQMC_BUILD_COMMIT", "\"$buildCommit\"")
+    buildConfigField("String", "YA3MC_REPO_SLUG", "\"$appRepoSlug\"")
+    buildConfigField("String", "YA3MC_REPO_URL", "\"$appRepoUrl\"")
     // Normal installable builds remain ARM64. Local x86_64 emulators use a matching JNI ABI.
     ndk { abiFilters += nativeAbi }
     testInstrumentationRunner = if (offlineUiTests)

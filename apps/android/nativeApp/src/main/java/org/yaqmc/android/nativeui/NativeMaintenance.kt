@@ -78,7 +78,7 @@ internal fun openQqMusicUrl(context: Context, url: String) {
 }
 
 internal const val FEEDBACK_URL = "https://ltzu.top/yaqmc/feedback"
-internal const val GITHUB_ISSUES = "https://github.com/mankebi290/YA3MC/issues/new"
+internal const val GITHUB_ISSUES = "${BuildConfig.YA3MC_REPO_URL}/issues/new"
 
 internal fun copyFeedbackReport(context: Context, report: String, openWebsite: Boolean): Int {
     try {
@@ -234,7 +234,7 @@ internal fun NativeAbout(model: NativeViewModel) {
                 NativeSettingsDivider()
                 NativeSettingsBlock {
                     NativeTextButton(onClick = {
-                        model.openProjectLink(context, "https://github.com/mankebi290/YA3MC")
+                        model.openProjectLink(context, BuildConfig.YA3MC_REPO_URL)
                     }) { Text(stringResource(R.string.native_about_repository)) }
                 }
             }

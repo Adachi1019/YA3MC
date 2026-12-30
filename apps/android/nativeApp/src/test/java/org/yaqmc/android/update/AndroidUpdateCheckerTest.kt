@@ -59,7 +59,16 @@ class AndroidUpdateCheckerTest {
     fun `release links belong to this project and reject upstream or lookalike URLs`() {
         assertTrue(AndroidUpdateChecker.isProjectReleaseUrl(
             "https://github.com/mankebi290/YA3MC/releases/tag/v0.1.6",
+            slug = "mankebi290/YA3MC",
         ))
+        assertTrue(AndroidUpdateChecker.isProjectReleaseUrl(
+            "https://github.com/someone/fork/releases/tag/v1.0.0",
+            slug = "someone/fork",
+        ))
+        assertEquals(
+            "newowner/YA3MC",
+            AndroidUpdateChecker.extractSlugFromReleasesPath("/newowner/YA3MC/releases/latest"),
+        )
         listOf(
             "https://github.com/YAQMC/YAQMC-Android/releases/tag/v1.0.0",
             "https://github.com/YAQMC/YAQMC/releases/tag/v1.0.0",
@@ -69,7 +78,7 @@ class AndroidUpdateCheckerTest {
             "https://user@github.com/mankebi290/YA3MC/releases/tag/v1.0.0",
             "https://github.com:443/mankebi290/YA3MC/releases/tag/v1.0.0",
             "http://github.com/mankebi290/YA3MC/releases/tag/v1.0.0",
-        ).forEach { assertFalse(AndroidUpdateChecker.isProjectReleaseUrl(it), it) }
+        ).forEach { assertFalse(AndroidUpdateChecker.isProjectReleaseUrl(it, slug = "mankebi290/YA3MC"), it) }
     }
 
     @Test
