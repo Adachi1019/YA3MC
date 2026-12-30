@@ -4,8 +4,8 @@
 
 **轻量三平台音乐客户端（QQ 音乐 / 网易云音乐 / 酷狗音乐概念版），专注流畅听歌与低功耗后台播放。**
 
-[![Latest Release](https://img.shields.io/github/v/release/Adachi1019/YA3MC?label=Release)](https://github.com/Adachi1019/YA3MC/releases/latest)
-[![Platform](https://img.shields.io/badge/Android-8.0%2B%20%7C%20ARM64-3DDC84?logo=android&logoColor=white)](https://github.com/Adachi1019/YA3MC/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/mankebi290/YA3MC?label=Release)](https://github.com/mankebi290/YA3MC/releases/latest)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20%7C%20ARM64-3DDC84?logo=android&logoColor=white)](https://github.com/mankebi290/YA3MC/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Fork of](https://img.shields.io/badge/Fork%20of-YAQMC%2FYAQMC--Android-24292F?logo=github)](https://github.com/YAQMC/YAQMC-Android)
 
@@ -13,12 +13,12 @@
 
 ## 下载与安装
 
-前往 **[Releases 最新版本](https://github.com/Adachi1019/YA3MC/releases/latest)** 下载安装包：
+前往 **[Releases 最新版本](https://github.com/mankebi290/YA3MC/releases/latest)** 下载安装包：
 
-- **安装包**：`YA3MC-v0.2.1-arm64-v8a.apk`（`14.82 MB`，R8 优化版）
+- **安装包**：`YA3MC-v0.2.2-arm64-v8a.apk`（`14.82 MB`，R8 优化版）
 - **应用包名**：`org.ya3mc.android`（可与原版 `org.yaqmc.android` 共存；源码与 JNI 命名空间保留 `org.yaqmc.android`）
 - **系统要求**：Android 8.0（API 26）及以上，ARM64（`arm64-v8a`）
-- **SHA-256**：`802ac68d1d26f1bd080b93d2cc7f4f5444cb9f38ca575f1e82b96c7bb983f53a`
+- **SHA-256**：`857aa91fc61aea872ea4ec39b0d00718c10431a5311e77ccf4487400e50e1db6`
 
 > 提示：由于不含上游维护者正式签名私钥，本仓库发布的安装包使用本地调试签名构建并开启完整 R8 优化与资源压缩；同一套签名后续可直接覆盖升级并保留数据。
 
