@@ -133,7 +133,7 @@ internal fun AmllLyricList(
                 hidePassedLines = settings.hidePassed,
                 wordFadeWidthEm = (settings.fadeWidth * 2f).coerceIn(0.2f, 2f),
                 lineHeight = (size * settings.lineHeight).sp,
-                enableWordEmphasis = false,
+                enableWordEmphasis = settings.wordEffect == "jump",
             )
         }
         val edgeFade = if (fadeEdges) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }

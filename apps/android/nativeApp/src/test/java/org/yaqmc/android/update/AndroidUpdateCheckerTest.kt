@@ -11,7 +11,7 @@ class AndroidUpdateCheckerTest {
         version = requireNotNull(YaqmcVersion.parse(version)),
         versionName = version.removePrefix("v"),
         prerelease = prerelease,
-        releaseUrl = "https://github.com/Adachi1019/YA3MC/releases/tag/${version.removePrefix("v")}",
+        releaseUrl = "https://github.com/mankebi290/YA3MC/releases/tag/${version.removePrefix("v")}",
         notes = "notes",
     )
 
@@ -58,17 +58,17 @@ class AndroidUpdateCheckerTest {
     @Test
     fun `release links belong to this project and reject upstream or lookalike URLs`() {
         assertTrue(AndroidUpdateChecker.isProjectReleaseUrl(
-            "https://github.com/Adachi1019/YA3MC/releases/tag/v0.1.6",
+            "https://github.com/mankebi290/YA3MC/releases/tag/v0.1.6",
         ))
         listOf(
             "https://github.com/YAQMC/YAQMC-Android/releases/tag/v1.0.0",
             "https://github.com/YAQMC/YAQMC/releases/tag/v1.0.0",
-            "https://github.com/Adachi1019/YA3MC-other/releases/tag/v1.0.0",
-            "https://github.com.evil.example/Adachi1019/YA3MC/releases/tag/v1.0.0",
-            "https://github.com@evil.example/Adachi1019/YA3MC/releases/tag/v1.0.0",
-            "https://user@github.com/Adachi1019/YA3MC/releases/tag/v1.0.0",
-            "https://github.com:443/Adachi1019/YA3MC/releases/tag/v1.0.0",
-            "http://github.com/Adachi1019/YA3MC/releases/tag/v1.0.0",
+            "https://github.com/mankebi290/YA3MC-other/releases/tag/v1.0.0",
+            "https://github.com.evil.example/mankebi290/YA3MC/releases/tag/v1.0.0",
+            "https://github.com@evil.example/mankebi290/YA3MC/releases/tag/v1.0.0",
+            "https://user@github.com/mankebi290/YA3MC/releases/tag/v1.0.0",
+            "https://github.com:443/mankebi290/YA3MC/releases/tag/v1.0.0",
+            "http://github.com/mankebi290/YA3MC/releases/tag/v1.0.0",
         ).forEach { assertFalse(AndroidUpdateChecker.isProjectReleaseUrl(it), it) }
     }
 

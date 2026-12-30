@@ -89,14 +89,26 @@ internal class AndroidUpdateChecker(
     fun check(): AndroidUpdateResult {
         val current = YaqmcVersion.parse(currentVersion)
             ?: return AndroidUpdateResult.Error("The installed version is not valid SemVer")
-        return runCatching {
-            val releases = fetchReleases()
-            selectUpdate(current, releases)
+        val apiResult = runCatching { fetchReleases() }
+        if (apiResult.isSuccess) {
+            return selectUpdate(current, apiResult.getOrThrow())
                 ?.let(AndroidUpdateResult::Available)
                 ?: AndroidUpdateResult.NotAvailable
-        }.getOrElse {
-            AndroidUpdateResult.Error("GitHub Releases could not be reached")
         }
+        // Fallback: read the zero-rate-limit /releases/latest HTTP 302 Location header
+        // when api.github.com is rate-limited (HTTP 403/429) or unreachable.
+        val fallback = runCatching { fetchLatestReleaseRedirect() }
+        if (fallback.isSuccess) {
+            val candidate = fallback.getOrNull()
+            return if (candidate != null) {
+                selectUpdate(current, listOf(candidate))
+                    ?.let(AndroidUpdateResult::Available)
+                    ?: AndroidUpdateResult.NotAvailable
+            } else {
+                AndroidUpdateResult.NotAvailable
+            }
+        }
+        return AndroidUpdateResult.Error("GitHub Releases could not be reached")
     }
 
     private fun fetchReleases(): List<ReleaseCandidate> {
@@ -143,9 +155,51 @@ internal class AndroidUpdateChecker(
         }
     }
 
+    private fun fetchLatestReleaseRedirect(): ReleaseCandidate? {
+        var url = LATEST_RELEASE_URL
+        repeat(3) {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = "HEAD"
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", "YA3MC-Android/$currentVersion")
+                val code = connection.responseCode
+                val location = connection.getHeaderField("Location").orEmpty()
+                if (code in setOf(301, 302, 303, 307, 308) && location.isNotBlank()) {
+                    if (location.contains("/releases/tag/")) {
+                        val tag = location.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#')
+                        val version = YaqmcVersion.parse(tag) ?: return null
+                        if (!isProjectReleaseUrl(location)) return null
+                        return ReleaseCandidate(
+                            version = version,
+                            versionName = tag.removePrefix("v"),
+                            prerelease = version.prerelease,
+                            releaseUrl = location,
+                            notes = "",
+                        )
+                    }
+                    val nextUri = runCatching { URI(location) }.getOrNull() ?: return null
+                    if (nextUri.scheme != "https" || !nextUri.host.equals("github.com", ignoreCase = true)) {
+                        return null
+                    }
+                    url = location
+                } else {
+                    return null
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
+    }
+
     companion object {
         private const val RELEASES_API =
-            "https://api.github.com/repos/Adachi1019/YA3MC/releases?per_page=30&page=1"
+            "https://api.github.com/repos/mankebi290/YA3MC/releases?per_page=30&page=1"
+        private const val LATEST_RELEASE_URL =
+            "https://github.com/mankebi290/YA3MC/releases/latest"
         private const val MAX_RESPONSE_CHARS = 2 * 1024 * 1024
         private const val MAX_NOTES_CHARS = 4_000
 
@@ -155,7 +209,7 @@ internal class AndroidUpdateChecker(
                 uri.host.equals("github.com", ignoreCase = true) &&
                 uri.port == -1 &&
                 uri.userInfo == null &&
-                uri.path.startsWith("/Adachi1019/YA3MC/releases/")
+                uri.path.startsWith("/mankebi290/YA3MC/releases/")
         }.getOrDefault(false)
     }
 }

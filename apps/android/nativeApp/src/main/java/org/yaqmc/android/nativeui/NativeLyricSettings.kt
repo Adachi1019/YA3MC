@@ -30,28 +30,29 @@ internal fun NativeLyricSettings(settings: NativeLyricPreferences, change: (Nati
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
-                    PreferenceSlider(stringResource(R.string.native_lyric_offset), settings.timingOffsetMs.toFloat(), -2000f..2000f, "${settings.timingOffsetMs} ms", steps = 79) { change(settings.copy(timingOffsetMs = it.toLong())) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_offset), settings.timingOffsetMs.toFloat(), -2000f..2000f, "${settings.timingOffsetMs} ms", steps = 79, formatLabel = { "${it.toLong()} ms" }) { change(settings.copy(timingOffsetMs = it.toLong())) }
                     Text(stringResource(R.string.native_lyric_offset_hint), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NativeOutlinedButton(onClick = { change(settings.copy(timingOffsetMs = settings.timingOffsetMs - 50)) }) { Text("−50 ms") }
+                        NativeOutlinedButton(onClick = { change(settings.copy(timingOffsetMs = (settings.timingOffsetMs - 50).coerceIn(-2000L, 2000L))) }) { Text("−50 ms") }
                         NativeOutlinedButton(onClick = { change(settings.copy(timingOffsetMs = 0)) }) { Text(stringResource(R.string.native_reset)) }
-                        NativeOutlinedButton(onClick = { change(settings.copy(timingOffsetMs = settings.timingOffsetMs + 50)) }) { Text("+50 ms") }
+                        NativeOutlinedButton(onClick = { change(settings.copy(timingOffsetMs = (settings.timingOffsetMs + 50).coerceIn(-2000L, 2000L))) }) { Text("+50 ms") }
                     }
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
                     PreferenceChoices(stringResource(R.string.native_lyric_word_effect), settings.wordEffect, listOf("fill" to stringResource(R.string.native_lyric_fill), "jump" to stringResource(R.string.native_lyric_jump))) { change(settings.copy(wordEffect = it)) }
-                    PreferenceSlider(stringResource(R.string.native_lyric_font_scale), settings.fontScale, 0.7f..1.45f, "${(settings.fontScale * 100).toInt()}%") { change(settings.copy(fontScale = it)) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_font_scale), settings.fontScale, 0.7f..1.45f, "${(settings.fontScale * 100).toInt()}%", formatLabel = { "${(it * 100).toInt()}%" }) { change(settings.copy(fontScale = it)) }
                     PreferenceChoices(stringResource(R.string.native_lyric_font_weight), settings.fontWeight.toString(), (400..900 step 100).map { it.toString() to it.toString() }) { change(settings.copy(fontWeight = it.toInt())) }
-                    PreferenceSlider(stringResource(R.string.native_lyric_line_height), settings.lineHeight, 1.05f..1.6f, String.format(Locale.ROOT, "%.2f", settings.lineHeight)) { change(settings.copy(lineHeight = it)) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_line_height), settings.lineHeight, 1.05f..1.6f, String.format(Locale.ROOT, "%.2f", settings.lineHeight), formatLabel = { String.format(Locale.ROOT, "%.2f", it) }) { change(settings.copy(lineHeight = it)) }
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
                     PreferenceSwitch(stringResource(R.string.native_lyric_spring), settings.spring) { change(settings.copy(spring = it)) }
                     PreferenceSwitch(stringResource(R.string.native_lyric_scale), settings.scale) { change(settings.copy(scale = it)) }
+                    PreferenceSwitch(stringResource(R.string.native_lyric_blur), settings.blur) { change(settings.copy(blur = it)) }
                     PreferenceSwitch(stringResource(R.string.native_lyric_hide_passed), settings.hidePassed) { change(settings.copy(hidePassed = it)) }
-                    PreferenceSlider(stringResource(R.string.native_lyric_fade), settings.fadeWidth, 0.05f..1f, String.format(Locale.ROOT, "%.2f", settings.fadeWidth)) { change(settings.copy(fadeWidth = it)) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_fade), settings.fadeWidth, 0.05f..1f, String.format(Locale.ROOT, "%.2f", settings.fadeWidth), formatLabel = { String.format(Locale.ROOT, "%.2f", it) }) { change(settings.copy(fadeWidth = it)) }
                 }
             }
         }
@@ -91,12 +92,21 @@ internal fun PreferenceSwitch(title: String, checked: Boolean, modifier: Modifie
 }
 
 @Composable
-internal fun PreferenceSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, label: String, steps: Int = 0, change: (Float) -> Unit) {
+internal fun PreferenceSlider(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    label: String,
+    steps: Int = 0,
+    formatLabel: ((Float) -> String)? = null,
+    change: (Float) -> Unit,
+) {
     var draft by remember(value) { mutableFloatStateOf(value) }
     val state = remember(range, steps) { SliderState(value = value.coerceIn(range), steps = steps, trackRange = range) }
     LaunchedEffect(value, range) { if (!state.isDragging) { draft = value; state.value = value } }
+    val displayLabel = if (state.isDragging && formatLabel != null) formatLabel(draft) else label
     Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(title); Text(label, style = MaterialTheme.typography.labelLarge) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(title); Text(displayLabel, style = MaterialTheme.typography.labelLarge) }
         Slider(state = state, onValueChange = { draft = it; state.value = it }, onValueChangeFinished = { change(draft) })
     }
 }
