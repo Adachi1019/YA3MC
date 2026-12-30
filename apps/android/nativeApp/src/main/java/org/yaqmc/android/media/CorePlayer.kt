@@ -1,0 +1,609 @@
+package org.yaqmc.android.media
+
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import java.net.URI
+import org.json.JSONArray
+import org.json.JSONObject
+import org.yaqmc.android.core.CoreManager
+
+/** Media3 Player facade. Rust Core remains the only playback engine and clock. */
+@OptIn(UnstableApi::class)
+class CorePlayer(
+    looper: Looper,
+    private val beforePlay: () -> Boolean,
+    private val onUserPause: () -> Unit,
+    private val onUserPlay: () -> Unit,
+    private val onPlaybackResourcesChanged: (Boolean) -> Unit,
+    private val onStopRequested: () -> Unit,
+    private val onRepeatModeChanged: (String) -> Unit = {},
+    private val sendCoreRequest: (String, String, (String) -> Unit) -> Unit = { method, params, response ->
+        CoreManager.invoke(method, params, onResponse = response)
+        Unit
+    },
+) : SimpleBasePlayer(looper), CoreManager.Callback {
+    @Volatile private var positionMs = 0L
+    @Volatile private var durationMs = C.TIME_UNSET
+    @Volatile private var currentIndex = C.INDEX_UNSET
+    @Volatile private var repeatMode = Player.REPEAT_MODE_OFF
+    @Volatile private var shuffle = false
+    @Volatile private var volume = 1f
+    @Volatile private var playlist: List<MediaItemData> = emptyList()
+    @Volatile private var corePhase = CorePlaybackPhase.IDLE
+    @Volatile private var projection = projectPlaybackState(corePhase, false)
+    @Volatile private var playerError: PlaybackException? = null
+    @Volatile private var playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+    @Volatile private var systemPause = false
+    @Volatile private var playlistEngine: String = "rust"
+    @Volatile private var playlistGeneration: Long = -1L
+    private var lastSnapshotEngine: String = ""
+    private var lastSnapshotGeneration: Long = -1L
+    private var lastSnapshotRevision: Long = -1L
+    private var resourcesHeld = false
+    private var lastNeteaseQueueVersion = -1L
+    private var lastNeteaseQueueIndex = -1
+    private var lastNeteaseQueueDuration: Long? = null
+    private var lastRustEngineGen = -1L
+    private var lastRustEntryIds: List<String> = emptyList()
+    private var lastRustProjectedOrder: List<Int> = emptyList()
+    private var lastRustRawIndex = -1
+    private var lastRustDuration: Long? = null
+    private var lastRustActiveSignature: String = ""
+    private var hasInvalidatedState = false
+    private var lastInvalidatedPositionMs = 0L
+    private var lastInvalidatedAtElapsedMs = 0L
+    private val handler = Handler(looper)
+
+    init {
+        CoreManager.addCallback(this)
+        runCatching {
+            sendCoreRequest("player_snapshot", "{}", ::applyCoreEnvelope)
+        }
+    }
+
+    override fun getState(): State {
+        val currentPlaylist = playlist
+        val normalizedIndex = currentIndex.takeIf { it in currentPlaylist.indices } ?: C.INDEX_UNSET
+        val rawPlaybackState = projection.phase.toMedia3State()
+        val safePlaybackState = if (
+            currentPlaylist.isEmpty() &&
+            rawPlaybackState != Player.STATE_IDLE &&
+            rawPlaybackState != Player.STATE_ENDED
+        ) {
+            Player.STATE_IDLE
+        } else {
+            rawPlaybackState
+        }
+        val rustPositionMs = CoreManager.audioBackend?.let { backend ->
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                backend.currentPositionForUiMs()
+            } else {
+                backend.currentPositionMs
+            }
+        }
+        val currentPos = selectEnginePositionMs(
+            playlistEngine = playlistEngine,
+            neteasePositionMs = CoreManager.externalPositionProvider?.invoke(),
+            rustPositionMs = rustPositionMs,
+            fallbackPositionMs = positionMs,
+        )
+        return State.Builder()
+            .setAvailableCommands(
+                Player.Commands.Builder().addAll(
+                    Player.COMMAND_PLAY_PAUSE,
+                    Player.COMMAND_STOP,
+                    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_GET_TIMELINE,
+                    Player.COMMAND_GET_METADATA,
+                    Player.COMMAND_SET_REPEAT_MODE,
+                    Player.COMMAND_SET_SHUFFLE_MODE,
+                    Player.COMMAND_SET_VOLUME,
+                ).build(),
+            )
+            .setPlaylist(currentPlaylist)
+            .setPlaybackState(safePlaybackState)
+            .setPlayWhenReady(projection.playWhenReady, playWhenReadyReason)
+            .setIsLoading(projection.loading)
+            .setPlayerError(playerError)
+            .setCurrentMediaItemIndex(normalizedIndex)
+            .setContentPositionMs(currentPos)
+            .setVolume(volume)
+            .setRepeatMode(repeatMode)
+            .setShuffleModeEnabled(shuffle)
+            .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES)
+            .build()
+    }
+
+    // Core owns shuffle traversal and previous-button restart behavior. Media3's adjacent-item
+    // placeholder can briefly publish a song that was never selected or played.
+    override fun getPlaceholderState(suggestedPlaceholderState: State): State = getState()
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (playWhenReady) {
+            if (!beforePlay()) return failedFuture("Android audio focus was not granted")
+            onUserPlay()
+            playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+            playerError = null
+            setPlaybackIntent(true)
+            return invokeCore("player_play")
+        }
+
+        val fromSystem = systemPause
+        systemPause = false
+        if (!fromSystem) onUserPause()
+        playWhenReadyReason = if (fromSystem) {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+        } else {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        }
+        setPlaybackIntent(false)
+        return invokeCore("player_pause")
+    }
+
+    override fun handleStop(): ListenableFuture<*> {
+        onUserPause()
+        playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        setPlaybackIntent(false)
+        return invokeCore("player_stop", onSuccess = onStopRequested)
+    }
+
+    fun pauseForSystem() {
+        systemPause = true
+        pause()
+    }
+
+    /** Called before renderer-originated Core play commands cross the JNI boundary. */
+    fun noteExternalPlayRequest() {
+        handler.post {
+            playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+            playerError = null
+            setPlaybackIntent(true)
+        }
+    }
+
+    fun cancelExternalPlayRequest() {
+        handler.post {
+            if (corePhase != CorePlaybackPhase.PLAYING) setPlaybackIntent(false)
+        }
+    }
+
+    fun hasPlaybackIntent(): Boolean = projection.playWhenReady
+
+    override fun handleSeek(
+        mediaItemIndex: Int,
+        positionMs: Long,
+        seekCommand: Int,
+    ): ListenableFuture<*> = when (seekCommand) {
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+        -> invokeCore("player_next")
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        -> invokeCore("player_previous")
+        else -> {
+            if (positionMs != C.TIME_UNSET) this.positionMs = positionMs.coerceAtLeast(0L)
+            invalidateState()
+            invokeCore("player_seek", JSONObject().put("positionMs", this.positionMs).toString())
+        }
+    }
+
+    override fun handleSetRepeatMode(mode: Int): ListenableFuture<*> {
+        val changed = repeatMode != mode
+        repeatMode = mode
+        if (changed) onRepeatModeChanged(repeatName(mode))
+        invalidateState()
+        return invokeCore("player_set_repeat", JSONObject().put("mode", repeatName(mode)).toString())
+    }
+
+    override fun handleSetShuffleModeEnabled(enabled: Boolean): ListenableFuture<*> {
+        shuffle = enabled
+        invalidateState()
+        return invokeCore("player_set_shuffle", JSONObject().put("enabled", enabled).toString())
+    }
+
+    override fun handleSetVolume(value: Float, volumeOperationType: Int): ListenableFuture<*> {
+        volume = value.coerceIn(0f, 1f)
+        invalidateState()
+        return invokeCore("player_set_volume", JSONObject().put("volume", volume).toString())
+    }
+
+    fun close() {
+        CoreManager.removeCallback(this)
+    }
+
+    override fun onCoreResponse(id: Long, json: String) = Unit
+
+    override fun onCoreEvent(sequence: Long, channel: String, json: String) {
+        if (channel == "player://snapshot") applySnapshot(json)
+        // Expiry during a call or transient focus loss also cancels automatic resume.
+        if (channel == "api://event" && json.contains("player.sleepTimerExpired") &&
+            runCatching { JSONObject(json).optString("type") }.getOrNull() == "player.sleepTimerExpired") {
+            handler.post { onUserPause() }
+        }
+    }
+
+    private fun invokeCore(
+        method: String,
+        paramsJson: String = "{}",
+        onSuccess: (() -> Unit)? = null,
+    ): ListenableFuture<*> {
+        val future = SettableFuture.create<Any?>()
+        runCatching {
+            sendCoreRequest(
+                method,
+                paramsJson,
+                { json ->
+                    handler.post {
+                        runCatching {
+                            val envelope = JSONObject(json)
+                            if (!envelope.optBoolean("ok")) {
+                                throw playbackException(envelope.optJSONObject("error"))
+                            }
+                            envelope.optJSONObject("result")?.let(::applySnapshotObject)
+                            onSuccess?.invoke()
+                        }.onSuccess {
+                            future.set(null)
+                        }.onFailure { error ->
+                            val failure = error.asPlaybackException()
+                            playerError = failure
+                            setPlaybackIntent(false)
+                            future.setException(failure)
+                        }
+                    }
+                },
+            )
+        }.onFailure { error ->
+            val failure = error.asPlaybackException()
+            playerError = failure
+            setPlaybackIntent(false)
+            future.setException(failure)
+        }
+        return future
+    }
+
+    private fun applyCoreEnvelope(json: String) {
+        runCatching {
+            val envelope = JSONObject(json)
+            if (envelope.optBoolean("ok")) envelope.optJSONObject("result") else null
+        }.getOrNull()?.let(::applySnapshotObject)
+    }
+
+    private fun applySnapshot(json: String) {
+        runCatching { JSONObject(json) }.getOrNull()?.let(::applySnapshotObject)
+    }
+
+    private fun applySnapshotObject(state: JSONObject) {
+        // Re-check engine ownership, generation, and playlist cache strictly on the player thread
+        // so late snapshots from an inactive engine can never overwrite the active queue or clock.
+        handler.post {
+            val owner = CoreManager.activeEngineOwner
+            if (!shouldAcceptEngineSnapshot(state, owner)) return@post
+            val engine = when (state.optString("engine")) {
+                "netease" -> "netease"
+                "kugou" -> "kugou"
+                else -> "rust"
+            }
+            val snapshotRevision = state.optLong("snapshotRevision", -1L)
+            if (!shouldAcceptSnapshotRevision(
+                    engine = engine,
+                    generation = owner.generation,
+                    revision = snapshotRevision,
+                    lastEngine = lastSnapshotEngine,
+                    lastGeneration = lastSnapshotGeneration,
+                    lastRevision = lastSnapshotRevision,
+                )
+            ) {
+                return@post
+            }
+            if (snapshotRevision >= 0L) {
+                lastSnapshotEngine = engine
+                lastSnapshotGeneration = owner.generation
+                lastSnapshotRevision = snapshotRevision
+            }
+            val nextPosition = state.optLong("positionMs", positionMs).coerceAtLeast(0L)
+            val nextDuration = state.nullableLong("playbackDurationMs")
+            val rawQueue = state.optJSONArray("queue")
+            val rawEntries = state.optJSONArray("queueEntries")
+            val queueCount = rawQueue?.length() ?: 0
+            val entryIds = buildList(rawEntries?.length() ?: 0) {
+                if (rawEntries != null) {
+                    for (i in 0 until rawEntries.length()) {
+                        add(rawEntries.optJSONObject(i)?.optString("id").orEmpty())
+                    }
+                }
+            }
+            val currentEntryId = state.optString("currentQueueEntryId")
+            val authoritativeIds = entryIds.size == queueCount && entryIds.all(String::isNotBlank) && entryIds.distinct().size == entryIds.size
+            val rawIndex = if (authoritativeIds && currentEntryId.isNotBlank() && currentEntryId in entryIds) {
+                entryIds.indexOf(currentEntryId)
+            } else {
+                state.nullableInt("currentIndex") ?: C.INDEX_UNSET
+            }
+            val rawUpcoming = state.optJSONArray("upcomingQueueEntryIds")
+            val upcomingIds = buildList(rawUpcoming?.length() ?: 0) {
+                if (rawUpcoming != null) {
+                    for (i in 0 until rawUpcoming.length()) {
+                        add(rawUpcoming.optString(i))
+                    }
+                }
+            }
+            val (projectedOrder, projectedIndex) = projectQueueOrder(queueCount, entryIds, rawIndex, upcomingIds)
+            val nextIndex = if (projectedIndex >= 0) projectedIndex else C.INDEX_UNSET
+            val nextShuffle = state.optBoolean("shuffle", shuffle)
+            val nextRepeat = repeatModeFrom(state.optString("repeat", "off"))
+            val qVer = if (engine == "netease" || engine == "kugou") state.optLong("queueVersion", -1L) else -1L
+            val activeTrackObj = rawQueue?.optJSONObject(rawIndex)
+            val rustActiveSignature = if (activeTrackObj != null) {
+                "${activeTrackObj.optString("title")}\u0000${activeTrackObj.optJSONObject("artwork")?.optString("src").orEmpty()}"
+            } else ""
+            val canReuseRustPlaylist = engine == "rust" &&
+                playlistEngine == "rust" &&
+                playlistGeneration == owner.generation &&
+                playlist.size == queueCount &&
+                queueCount > 0 &&
+                authoritativeIds &&
+                lastRustEngineGen == owner.generation &&
+                lastRustRawIndex == rawIndex &&
+                lastRustDuration == nextDuration &&
+                lastRustActiveSignature == rustActiveSignature &&
+                lastRustEntryIds == entryIds &&
+                lastRustProjectedOrder == projectedOrder
+            val reusePlaylist = shouldReuseNeteasePlaylistCache(
+                engine = engine,
+                ownerGeneration = owner.generation,
+                playlistEngine = playlistEngine,
+                playlistGeneration = playlistGeneration,
+                playlistNotEmpty = playlist.isNotEmpty(),
+                queueVersion = qVer,
+                lastQueueVersion = lastNeteaseQueueVersion,
+                nextIndex = nextIndex,
+                lastIndex = lastNeteaseQueueIndex,
+                nextDuration = nextDuration,
+                lastDuration = lastNeteaseQueueDuration,
+            ) || canReuseRustPlaylist
+            val nextPlaylist = if (reusePlaylist) {
+                playlist
+            } else {
+                mediaItems(rawQueue, rawEntries, projectedOrder, rawIndex, nextDuration).also {
+                    if (engine == "netease" || engine == "kugou") {
+                        lastNeteaseQueueVersion = qVer
+                        lastNeteaseQueueIndex = nextIndex
+                        lastNeteaseQueueDuration = nextDuration
+                        lastRustEngineGen = -1L
+                        lastRustEntryIds = emptyList()
+                        lastRustProjectedOrder = emptyList()
+                    } else {
+                        lastNeteaseQueueVersion = -1L
+                        lastNeteaseQueueIndex = -1
+                        lastNeteaseQueueDuration = null
+                        lastRustEngineGen = owner.generation
+                        lastRustEntryIds = if (authoritativeIds) entryIds else emptyList()
+                        lastRustProjectedOrder = projectedOrder
+                        lastRustRawIndex = rawIndex
+                        lastRustDuration = nextDuration
+                        lastRustActiveSignature = rustActiveSignature
+                    }
+                }
+            }
+            val nextPhase = CorePlaybackPhase.fromWire(state.optString("playbackState", "idle"))
+            val corePlayWhenReady = if (state.has("playWhenReady")) state.optBoolean("playWhenReady") else null
+            val failure = state.optJSONObject("playbackError")
+            val nextVolume = state.optDouble("volume", volume.toDouble()).toFloat().coerceIn(0f, 1f)
+            val muted = state.optBoolean("isMuted", false)
+            // Resolve intent on the player thread, after all earlier snapshots and user commands.
+            val nextProjection = projectPlaybackState(nextPhase, projection.playWhenReady, corePlayWhenReady)
+            val resolvedDuration = nextDuration?.takeIf { it >= 0 } ?: C.TIME_UNSET
+            val resolvedVolume = if (muted) 0f else nextVolume
+            val nextError = if (nextProjection.error) playbackException(failure) else null
+            val structuralChanged = !reusePlaylist ||
+                durationMs != resolvedDuration ||
+                currentIndex != nextIndex ||
+                shuffle != nextShuffle ||
+                repeatMode != nextRepeat ||
+                playlistEngine != engine ||
+                playlistGeneration != owner.generation ||
+                volume != resolvedVolume ||
+                corePhase != nextPhase ||
+                projection != nextProjection ||
+                (playerError == null) != (nextError == null)
+            val repeatChanged = repeatMode != nextRepeat
+            positionMs = nextPosition
+            durationMs = resolvedDuration
+            currentIndex = nextIndex
+            shuffle = nextShuffle
+            repeatMode = nextRepeat
+            if (repeatChanged) onRepeatModeChanged(repeatName(nextRepeat))
+            playlistEngine = engine
+            playlistGeneration = owner.generation
+            playlist = nextPlaylist
+            volume = resolvedVolume
+            corePhase = nextPhase
+            projection = nextProjection
+            playerError = nextError
+            notifyResourceState(nextProjection.holdsPlaybackResources)
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            val steadyPlaying = nextPhase == CorePlaybackPhase.PLAYING && nextProjection.playWhenReady
+            if (shouldInvalidateMediaSession(
+                    hasPublishedBefore = hasInvalidatedState,
+                    structuralChanged = structuralChanged,
+                    isPlaying = steadyPlaying,
+                    nextPositionMs = nextPosition,
+                    lastPublishedPositionMs = lastInvalidatedPositionMs,
+                    elapsedSincePublishMs = nowElapsed - lastInvalidatedAtElapsedMs,
+                )
+            ) {
+                hasInvalidatedState = true
+                lastInvalidatedPositionMs = nextPosition
+                lastInvalidatedAtElapsedMs = nowElapsed
+                invalidateState()
+            }
+        }
+    }
+
+    private fun setPlaybackIntent(enabled: Boolean) {
+        projection = projection.copy(
+            playWhenReady = enabled,
+            holdsPlaybackResources = when (corePhase) {
+                CorePlaybackPhase.LOADING,
+                CorePlaybackPhase.BUFFERING,
+                CorePlaybackPhase.PLAYING,
+                -> enabled
+                else -> false
+            },
+        )
+        notifyResourceState(projection.holdsPlaybackResources)
+        hasInvalidatedState = true
+        lastInvalidatedPositionMs = positionMs
+        lastInvalidatedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
+        invalidateState()
+    }
+
+    private fun notifyResourceState(held: Boolean) {
+        if (resourcesHeld == held) return
+        resourcesHeld = held
+        onPlaybackResourcesChanged(held)
+    }
+
+    private fun repeatName(mode: Int) = when (mode) {
+        Player.REPEAT_MODE_ALL -> "all"
+        Player.REPEAT_MODE_ONE -> "one"
+        else -> "off"
+    }
+
+    private fun repeatModeFrom(mode: String) = when (mode) {
+        "all" -> Player.REPEAT_MODE_ALL
+        "one" -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+    }
+
+    private fun mediaItems(
+        queue: JSONArray?,
+        entries: JSONArray?,
+        orderedIndices: List<Int>,
+        activeIndex: Int,
+        activeDuration: Long?,
+    ): List<MediaItemData> {
+        if (queue == null) return emptyList()
+        return buildList(orderedIndices.size) {
+            for (index in orderedIndices) {
+                val song = queue.optJSONObject(index) ?: continue
+                val id = song.optString("id", "queue-$index")
+                val title = song.optString("title", id)
+                val artists = song.optJSONArray("artists")
+                val artist = buildString {
+                    if (artists != null) for (artistIndex in 0 until artists.length()) {
+                        val name = artists.optJSONObject(artistIndex)?.optString("name", "").orEmpty()
+                        if (name.isBlank()) continue
+                        if (isNotEmpty()) append(", ")
+                        append(name)
+                    }
+                }
+                val album = song.optJSONObject("album")
+                    ?.optString("title")
+                    ?.takeIf(String::isNotBlank)
+                val artworkUri = song.optJSONObject("artwork")
+                    ?.optString("src")
+                    ?.takeIf(::isSafeArtworkUrl)
+                    ?.let(Uri::parse)
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist.takeIf(String::isNotEmpty))
+                    .setAlbumTitle(album)
+                    .setArtworkUri(artworkUri)
+                    .build()
+                val item = MediaItem.Builder()
+                    .setMediaId(id)
+                    .setMediaMetadata(metadata)
+                    .build()
+                val itemDuration = (if (index == activeIndex) activeDuration else null)
+                    ?: song.nullableLong("durationMs")
+                val durationUs = itemDuration?.takeIf { it in 0..Long.MAX_VALUE / 1_000 }
+                    ?.times(1_000) ?: C.TIME_UNSET
+                // Media3 timeline UIDs identify queue entries, including repeated copies of a song.
+                val uid = entries?.optJSONObject(index)?.optString("id")?.takeIf(String::isNotBlank) ?: "legacy:$index:$id"
+                add(
+                    MediaItemData.Builder(uid)
+                        .setMediaItem(item)
+                        .setMediaMetadata(metadata)
+                        .setIsSeekable(durationUs > 0)
+                        .setDurationUs(durationUs)
+                        .build(),
+                )
+            }
+        }
+    }
+
+    private fun playbackException(error: JSONObject?): PlaybackException {
+        val code = error?.optString("code")?.takeIf(String::isNotBlank).orEmpty()
+        val message = error?.optString("message")?.takeIf(String::isNotBlank)
+            ?: "YAQMC Core playback failed"
+        return PlaybackException(message, null, media3ErrorCode(code))
+    }
+
+    private fun Throwable.asPlaybackException(): PlaybackException =
+        this as? PlaybackException
+            ?: PlaybackException(message ?: "YAQMC Core playback failed", this, PlaybackException.ERROR_CODE_REMOTE_ERROR)
+
+    private fun JSONObject.nullableLong(name: String): Long? =
+        if (!has(name) || isNull(name)) null else optLong(name)
+
+    private fun JSONObject.nullableInt(name: String): Int? =
+        if (!has(name) || isNull(name)) null else optInt(name)
+
+    private fun MediaPlaybackPhase.toMedia3State(): Int = when (this) {
+        MediaPlaybackPhase.IDLE -> Player.STATE_IDLE
+        MediaPlaybackPhase.BUFFERING -> Player.STATE_BUFFERING
+        MediaPlaybackPhase.READY -> Player.STATE_READY
+        MediaPlaybackPhase.ENDED -> Player.STATE_ENDED
+    }
+
+    private fun failedFuture(message: String): ListenableFuture<*> =
+        SettableFuture.create<Any?>().also {
+            it.setException(PlaybackException(message, null, PlaybackException.ERROR_CODE_PERMISSION_DENIED))
+        }
+
+    companion object {
+        private val MEDIA_AUDIO_ATTRIBUTES = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        private fun isSafeArtworkUrl(value: String): Boolean = runCatching {
+            val url = URI(value)
+            url.scheme == "https" &&
+                !url.host.isNullOrBlank() &&
+                url.userInfo == null &&
+                url.port == -1
+        }.getOrDefault(false)
+
+        private fun media3ErrorCode(code: String): Int = when {
+            "timeout" in code -> PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            "network" in code || "streaming" in code ->
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+            "auth" in code || "login" in code -> PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED
+            "premium" in code || "entitlement" in code ->
+                PlaybackException.ERROR_CODE_PREMIUM_ACCOUNT_REQUIRED
+            "output" in code -> PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+            "decoder" in code || "format" in code ->
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+            else -> PlaybackException.ERROR_CODE_REMOTE_ERROR
+        }
+    }
+}

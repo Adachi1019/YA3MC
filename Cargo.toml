@@ -1,0 +1,31 @@
+[workspace]
+members = [
+    "crates/yaqmc-android",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.88"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Optimize audio decoding hot paths for speed (ARM64 NEON auto-vectorization + loop unrolling)
+# instead of size, cutting in-process FLAC decode CPU significantly with minimal size impact.
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.yaqmc-android]
+opt-level = 3
+
+[patch."https://github.com/YAQMC/YAQMC.git"]
+yaqmc-core = { path = "crates/yaqmc-core" }
