@@ -48,13 +48,6 @@
 - **外观与诊断**：
   - Material 3 Expressive、莫奈动态取色、浅色 / 深色主题与自定义背景；内置应用内更新检查与诊断包导出。
 
-## 从旧版 YAQMC 迁移统计
-
-因为包名变更（`org.yaqmc.android` → `org.ya3mc.android`），安卓将其视为独立应用。如需无 Root 迁移听歌统计：
-
-1. 在旧版（含导出修复版）`我的 → 收听统计 → 全部` 中点击 **「导出 JSON」** 保存文件；
-2. 在 **YA3MC** 的 `我的 → 收听统计` 中点击 **「导入 JSON」** 选择该文件（可同时保留 QQ 音乐、网易云、酷狗三平台时长与榜单；账号登录态需在新版重新登录一次）。
-
 ## 构建说明
 
 本项目使用 Kotlin / Jetpack Compose、Media3、Coil、Lyricon 与预构建 Rust Core（`libyaqmc_core.so`）。在已配置 JDK 21 与 Android SDK 的环境中，于 `apps/android` 目录执行：
