@@ -26,7 +26,11 @@ internal data class YaqmcVersion(
         )
 
         fun parse(raw: String): YaqmcVersion? {
-            val value = raw.removeSuffix("-debug")
+            val value = raw
+                .removeSuffix("-native-perf")
+                .removeSuffix("-native-debug")
+                .removeSuffix("-native-benchmark")
+                .removeSuffix("-debug")
             val match = PATTERN.matchEntire(value) ?: return null
             return runCatching {
                 YaqmcVersion(
@@ -104,7 +108,7 @@ internal class AndroidUpdateChecker(
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.setRequestProperty("X-GitHub-Api-Version", "2026-03-10")
-            connection.setRequestProperty("User-Agent", "YAQMC-Android/$currentVersion")
+            connection.setRequestProperty("User-Agent", "YA3MC-Android/$currentVersion")
             check(connection.responseCode == HttpURLConnection.HTTP_OK) {
                 "GitHub Releases returned HTTP ${connection.responseCode}"
             }

@@ -2009,6 +2009,9 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
     }
 
     private fun errorText(error: Exception, fallback: Int): NativeText {
+        if ((error as? CoreFailure)?.code == "queue.cross_provider") {
+            return NativeText(error.message?.takeIf(String::isNotBlank) ?: "暂不支持跨平台加入当前播放队列")
+        }
         val resource = when ((error as? CoreFailure)?.code) {
             "favorite.failed" -> R.string.native_favorite_unconfirmed
             "timeout" -> R.string.native_timeout

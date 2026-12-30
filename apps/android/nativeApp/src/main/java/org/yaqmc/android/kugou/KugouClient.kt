@@ -1052,74 +1052,116 @@ internal class KugouClient(
     ): KugouResolvedUrl {
         val cleanHash = hash.trim().lowercase(Locale.ROOT)
         require(cleanHash.isNotBlank()) { "缺少歌曲 hash" }
-        val dev = session.getDevice()
-        val tokens = session.getTokens()
         val mappedQuality = mapYaqmcQualityToKugou(requestedQuality)
-        val key = KugouCrypto.signKey(cleanHash, dev.mid, tokens.userid.ifBlank { "0" }, KugouCrypto.APP_ID)
 
-        // Primary: /v5/url
-        val v5 = runCatching {
-            requestJson(
-                method = "GET",
-                baseUrl = "https://gateway.kugou.com",
-                path = "/v5/url",
-                params = linkedMapOf(
-                    "album_id" to albumId.toString(),
-                    "area_code" to "1",
-                    "hash" to cleanHash,
-                    "ssa_flag" to "is_fromtrack",
-                    "version" to "11430",
-                    "page_id" to "967177915",
-                    "quality" to mappedQuality,
-                    "album_audio_id" to albumAudioId.toString(),
-                    "behavior" to "play",
-                    "pid" to KugouCrypto.LITE_PID,
-                    "cmd" to "26",
-                    "pidversion" to KugouCrypto.LITE_PID_VER,
-                    "IsFreePart" to "0",
-                    "ppage_id" to "356753938,823673182,967485191",
-                    "cdnBackup" to "1",
-                    "module" to "",
-                    "clientver" to "11430",
-                    "key" to key,
-                ),
-                encryptType = "android",
-                extraHeaders = mapOf("x-router" to "trackercdn.kugou.com"),
-            )
-        }.getOrNull()
-
-        val v5Urls = mutableListOf<String>()
-        fun collectUrls(arr: JSONArray?) {
+        fun collectUrls(target: MutableList<String>, arr: JSONArray?) {
             if (arr == null) return
             for (i in 0 until arr.length()) {
                 val u = arr.optString(i).trim()
-                if (u.startsWith("http") && u !in v5Urls) v5Urls += u
+                if (u.startsWith("http") && u !in target) target += u
             }
         }
-        collectUrls(v5?.optJSONArray("url"))
-        collectUrls(v5?.optJSONObject("data")?.optJSONArray("url"))
-        collectUrls(v5?.optJSONArray("backupUrl"))
-        collectUrls(v5?.optJSONObject("data")?.optJSONArray("backupUrl"))
-        collectUrls(v5?.optJSONObject("data")?.optJSONArray("backup_url"))
-        v5?.optJSONObject("data")?.optString("url")?.trim()?.takeIf { it.startsWith("http") && it !in v5Urls }?.let { v5Urls += it }
-        if (v5Urls.isNotEmpty()) {
-            val info = v5?.optJSONObject("data") ?: v5 ?: JSONObject()
-            val actualKugou = qualityFromBitrate(info, mappedQuality)
-            val ext = info.optString("extName").ifBlank { info.optString("extname") }
-            val br = estimateBitrateKbps(info)
-            val isPreview = info.optInt("is_free_part", 0) == 1 || info.optInt("privilege", 0) == 10
-            return KugouResolvedUrl(
-                url = v5Urls.first(),
-                backupUrls = v5Urls.drop(1),
-                requestedQuality = requestedQuality,
-                resolvedQuality = mapKugouQualityToYaqmc(actualKugou),
-                bitrateKbps = br,
-                extName = ext,
-                isPreview = isPreview,
-            )
+
+        fun extractDataObject(root: JSONObject?): JSONObject? {
+            if (root == null) return null
+            root.optJSONObject("data")?.let { return it }
+            root.optJSONArray("data")?.optJSONObject(0)?.let { return it }
+            return root
         }
 
-        // Fallback: /v6/priv_url
+        fun tryV5Url(quality: String): Pair<KugouResolvedUrl?, JSONObject?> {
+            val dev = session.getDevice()
+            val tokens = session.getTokens()
+            val key = KugouCrypto.signKey(cleanHash, dev.mid, tokens.userid.ifBlank { "0" }, KugouCrypto.APP_ID)
+            val v5 = runCatching {
+                requestJson(
+                    method = "GET",
+                    baseUrl = "https://gateway.kugou.com",
+                    path = "/v5/url",
+                    params = linkedMapOf(
+                        "album_id" to albumId.toString(),
+                        "area_code" to "1",
+                        "hash" to cleanHash,
+                        "ssa_flag" to "is_fromtrack",
+                        "version" to "11430",
+                        "page_id" to "967177915",
+                        "quality" to quality,
+                        "album_audio_id" to albumAudioId.toString(),
+                        "behavior" to "play",
+                        "pid" to KugouCrypto.LITE_PID,
+                        "cmd" to "26",
+                        "pidversion" to KugouCrypto.LITE_PID_VER,
+                        "IsFreePart" to "0",
+                        "ppage_id" to "356753938,823673182,967485191",
+                        "cdnBackup" to "1",
+                        "module" to "",
+                        "clientver" to "11430",
+                        "key" to key,
+                    ),
+                    encryptType = "android",
+                    extraHeaders = mapOf("x-router" to "trackercdn.kugou.com"),
+                )
+            }.onFailure { err ->
+                android.util.Log.w("KugouPlayer", "v5/url error hash=$cleanHash q=$quality: ${err.message}")
+            }.getOrNull()
+
+            val info = extractDataObject(v5)
+            val v5Urls = mutableListOf<String>()
+            collectUrls(v5Urls, v5?.optJSONArray("url"))
+            collectUrls(v5Urls, info?.optJSONArray("url"))
+            collectUrls(v5Urls, v5?.optJSONArray("backupUrl"))
+            collectUrls(v5Urls, info?.optJSONArray("backupUrl"))
+            collectUrls(v5Urls, info?.optJSONArray("backup_url"))
+            info?.optString("url")?.trim()?.takeIf { it.startsWith("http") && it !in v5Urls }?.let { v5Urls += it }
+            if (v5Urls.isNotEmpty()) {
+                val safeInfo = info ?: v5 ?: JSONObject()
+                val actualKugou = qualityFromBitrate(safeInfo, quality)
+                val ext = safeInfo.optString("extName").ifBlank { safeInfo.optString("extname") }
+                val br = estimateBitrateKbps(safeInfo)
+                val isPreview = safeInfo.optInt("is_free_part", 0) == 1 || safeInfo.optInt("privilege", 0) == 10
+                return KugouResolvedUrl(
+                    url = v5Urls.first(),
+                    backupUrls = v5Urls.drop(1),
+                    requestedQuality = requestedQuality,
+                    resolvedQuality = mapKugouQualityToYaqmc(actualKugou),
+                    bitrateKbps = br,
+                    extName = ext,
+                    isPreview = isPreview,
+                ) to v5
+            }
+            return null to v5
+        }
+
+        // Primary: /v5/url with automatic token refresh & downward quality fallback (requested -> 320 -> 128).
+        val v5Qualities = listOf(mappedQuality, "320", "128").distinct()
+        var lastV5: JSONObject? = null
+        var refreshedOnce = false
+        for (q in v5Qualities) {
+            var (resolved, resp) = tryV5Url(q)
+            if (resolved != null) return resolved
+            lastV5 = resp
+            val status = resp?.optInt("status", 0) ?: 0
+            val errCode = resp?.opt("errcode")?.toString()?.toIntOrNull()
+                ?.takeIf { it != 0 }
+                ?: resp?.opt("error_code")?.toString()?.toIntOrNull()
+                ?: 0
+            if (!refreshedOnce && session.hasLoginSession() && (status == 3 || errCode == 20017)) {
+                refreshedOnce = true
+                if (refreshToken()) {
+                    val (retried, resp2) = tryV5Url(q)
+                    if (retried != null) return retried
+                    lastV5 = resp2
+                }
+            }
+        }
+        android.util.Log.w(
+            "KugouPlayer",
+            "v5/url empty hash=$cleanHash q=$mappedQuality status=${lastV5?.optInt("status", -1)} err=${lastV5?.optString("error").orEmpty()} fail=${lastV5?.opt("fail_process")}",
+        )
+
+        // Fallback: /v6/priv_url (handles both object & array `data`, scans all non-blank slots).
+        val dev = session.getDevice()
+        val tokens = session.getTokens()
         val v6 = runCatching {
             val dfid = dev.dfid.ifBlank { KugouCrypto.randomString(24) }
             val nowMs = System.currentTimeMillis()
@@ -1162,34 +1204,42 @@ internal class KugouClient(
                 encryptType = "android",
                 cookieOverride = "${session.cookieHeader()}; dfid=$dfid",
             )
+        }.onFailure { err ->
+            android.util.Log.w("KugouPlayer", "v6/priv_url error hash=$cleanHash: ${err.message}")
         }.getOrNull()
 
-        val v6Data = v6?.optJSONObject("data") ?: v6 ?: JSONObject()
+        val v6Data = extractDataObject(v6) ?: JSONObject()
         val urlArr = v6Data.optJSONArray("url")
         var chosenUrl = ""
         var chosenQuality = mappedQuality
         if (urlArr != null && urlArr.length() > 0) {
             val desiredIdx = V6_QUALITIES.indexOf(mappedQuality).let { if (it >= 0) it else 0 }
             var idx = desiredIdx.coerceAtMost(urlArr.length() - 1)
-            while (idx > 0 && urlArr.optString(idx).isBlank()) idx--
-            chosenUrl = urlArr.optString(idx)
-            chosenQuality = if (urlArr.length() > 1) V6_QUALITIES.getOrElse(idx) { mappedQuality } else qualityFromBitrate(v6Data, mappedQuality)
+            while (idx > 0 && !urlArr.optString(idx).trim().startsWith("http")) idx--
+            if (!urlArr.optString(idx).trim().startsWith("http")) {
+                idx = (0 until urlArr.length()).firstOrNull { urlArr.optString(it).trim().startsWith("http") } ?: -1
+            }
+            if (idx >= 0) {
+                chosenUrl = urlArr.optString(idx).trim()
+                chosenQuality = if (urlArr.length() > 1) V6_QUALITIES.getOrElse(idx) { mappedQuality } else qualityFromBitrate(v6Data, mappedQuality)
+            }
         } else {
-            chosenUrl = v6Data.optString("url")
+            chosenUrl = v6Data.optString("url").trim()
         }
         if (!chosenUrl.startsWith("http")) {
-            val errMsg = v5?.optString("error").orEmpty()
+            val errMsg = lastV5?.optString("error").orEmpty()
                 .ifBlank { v6?.optString("error").orEmpty() }
                 .ifBlank { "未能获取播放地址（可能需要VIP或版权受限）" }
+            android.util.Log.w(
+                "KugouPlayer",
+                "v6/priv_url empty hash=$cleanHash status=${v6?.optInt("status", -1)} err=${v6?.optString("error").orEmpty()}",
+            )
             throw IllegalStateException(errMsg)
         }
         val v6Backups = mutableListOf<String>()
-        v6Data.optJSONArray("backupUrl")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val u = arr.optString(i).trim()
-                if (u.startsWith("http") && u != chosenUrl && u !in v6Backups) v6Backups += u
-            }
-        }
+        collectUrls(v6Backups, v6Data.optJSONArray("backupUrl"))
+        collectUrls(v6Backups, v6Data.optJSONArray("backup_url"))
+        v6Backups.remove(chosenUrl)
         return KugouResolvedUrl(
             url = chosenUrl,
             backupUrls = v6Backups,
@@ -1897,31 +1947,175 @@ internal class KugouClient(
 
     fun lyrics(hash: String): JSONObject {
         val key = hash.trim().lowercase(Locale.ROOT)
-        if (key.isBlank()) return JSONObject().put("songId", hash).put("lrc", "").put("synchronized", false)
+        if (key.isBlank()) return emptyLyricsJson(hash)
         synchronized(lyricsCache) {
             lyricsCache[key]?.let { return JSONObject(it.toString()) }
         }
-        val searchResp = runCatching {
+        val meta = trackMetaCache[key]
+        val activeTrack = runCatching { KugouRuntime.player.findTrackByHash(key) }.getOrNull()
+        val durationMs = activeTrack?.optLong("durationMs", 0L)?.takeIf { it > 0L } ?: 0L
+        val titleHint = meta?.title?.takeIf(String::isNotBlank)
+            ?: activeTrack?.optString("title")?.takeIf(String::isNotBlank).orEmpty()
+        val artistHint = activeTrack?.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
+        val keywordHint = listOf(artistHint, titleHint).filter(String::isNotBlank).joinToString(" - ")
+
+        // Search by hash first (without Android auth/signature noise that can drop candidates),
+        // then fall back to keyword + duration if hash-only returns empty.
+        var candidates = searchLyricCandidates(
+            hash = key,
+            durationMs = durationMs,
+            keyword = "",
+        )
+        if (candidates.length() == 0 && titleHint.isNotBlank()) {
+            candidates = searchLyricCandidates(
+                hash = "",
+                durationMs = durationMs,
+                keyword = keywordHint.ifBlank { titleHint },
+            )
+        }
+        val candidateList = mutableListOf<JSONObject>()
+        for (i in 0 until candidates.length()) {
+            candidates.optJSONObject(i)?.let { candidateList += it }
+        }
+        if (candidateList.isEmpty() && titleHint.isNotBlank()) {
+            candidates = searchLyricCandidates(
+                hash = "",
+                durationMs = durationMs,
+                keyword = keywordHint.ifBlank { titleHint },
+            )
+            for (i in 0 until candidates.length()) {
+                candidates.optJSONObject(i)?.let { candidateList += it }
+            }
+        }
+        if (candidateList.isEmpty()) {
+            android.util.Log.w("KugouLyrics", "no lyric candidate hash=$key kw='$keywordHint'")
+            return emptyLyricsJson(hash)
+        }
+
+        // Rank by score descending, breaking ties by closest duration match.
+        val ranked = candidateList
+            .filter { it.optString("id").isNotBlank() && it.optString("accesskey").isNotBlank() }
+            .sortedWith(
+                compareByDescending<JSONObject> { it.optInt("score", 0) }
+                    .thenBy { cand ->
+                        val cd = cand.optLong("duration", 0L)
+                        if (durationMs > 0L && cd > 0L) kotlin.math.abs(cd - durationMs) else Long.MAX_VALUE
+                    },
+            )
+        if (ranked.isEmpty()) return emptyLyricsJson(hash)
+
+        // Prefer KRC so word-by-word timing, translation, and romanization are all available.
+        // Check up to 3 top candidates if the first one lacks translations.
+        var bestResult = emptyLyricsJson(hash)
+        var bestLines = 0
+        var bestTrans = 0
+        for (cand in ranked.take(3)) {
+            val id = cand.optString("id")
+            val accesskey = cand.optString("accesskey")
+            var attempt = fetchAndParseLyric(hash, id, accesskey, fmt = "krc")
+            if ((attempt.optJSONArray("lines")?.length() ?: 0) == 0) {
+                attempt = fetchAndParseLyric(hash, id, accesskey, fmt = "lrc")
+            }
+            val linesArr = attempt.optJSONArray("lines") ?: continue
+            val lc = linesArr.length()
+            if (lc == 0) continue
+            var tc = 0
+            for (i in 0 until lc) {
+                if (linesArr.optJSONObject(i)?.optString("translation").orEmpty().isNotBlank()) tc++
+            }
+            if (bestLines == 0 || tc > bestTrans) {
+                bestResult = attempt
+                bestLines = lc
+                bestTrans = tc
+            }
+            if (bestTrans > 0) break
+        }
+        val result = bestResult
+        val lineCount = bestLines
+        if (lineCount > 0) {
+            var romaCount = 0
+            result.optJSONArray("lines")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    if (arr.optJSONObject(i)?.optString("romanization").orEmpty().isNotBlank()) romaCount++
+                }
+            }
+            android.util.Log.i(
+                "KugouLyrics",
+                "loaded hash=$key mode=${result.optString("syncMode")} lines=$lineCount trans=$bestTrans roma=$romaCount",
+            )
+            synchronized(lyricsCache) { lyricsCache[key] = result }
+        } else {
+            android.util.Log.w("KugouLyrics", "empty lyric after decode hash=$key")
+        }
+        return result
+    }
+
+    private fun searchLyricCandidates(hash: String, durationMs: Long, keyword: String): JSONArray {
+        // Primary: unsigned /search endpoint (verified live; /v1/search without signature returns empty 200!).
+        val params = linkedMapOf(
+            "ver" to "1",
+            "man" to "yes",
+            "client" to "pc",
+        )
+        if (hash.isNotBlank()) params["hash"] = hash
+        if (durationMs > 0L) params["duration"] = durationMs.toString()
+        if (keyword.isNotBlank()) params["keyword"] = keyword
+        val resp = runCatching {
+            requestJson(
+                method = "GET",
+                baseUrl = "https://lyrics.kugou.com",
+                path = "/search",
+                params = params,
+                encryptType = "none",
+                clearDefaultParams = true,
+                cookieOverride = "",
+            )
+        }.onFailure { err ->
+            android.util.Log.w("KugouLyrics", "/search error hash=$hash kw='$keyword': ${err.message}")
+        }.getOrNull()
+        resp?.optJSONArray("candidates")?.takeIf { it.length() > 0 }?.let { return it }
+
+        // Fallback 1: retry /search without duration constraint (some tracks have mismatched durations).
+        if (durationMs > 0L && (hash.isNotBlank() || keyword.isNotBlank())) {
+            val noDurParams = LinkedHashMap(params).apply { remove("duration") }
+            val noDurResp = runCatching {
+                requestJson(
+                    method = "GET",
+                    baseUrl = "https://lyrics.kugou.com",
+                    path = "/search",
+                    params = noDurParams,
+                    encryptType = "none",
+                    clearDefaultParams = true,
+                    cookieOverride = "",
+                )
+            }.getOrNull()
+            noDurResp?.optJSONArray("candidates")?.takeIf { it.length() > 0 }?.let { return it }
+        }
+
+        // Fallback 2: signed /v1/search matching md3Music/search_more.rs.
+        val v1Params = linkedMapOf(
+            "album_audio_id" to (trackMetaCache[hash]?.albumAudioId ?: 0L).toString(),
+            "duration" to durationMs.toString(),
+            "hash" to hash,
+            "keyword" to keyword,
+            "lrctxt" to "1",
+            "man" to "yes",
+        )
+        val v1Resp = runCatching {
             requestJson(
                 method = "GET",
                 baseUrl = "https://lyrics.kugou.com",
                 path = "/v1/search",
-                params = mapOf(
-                    "ver" to "1",
-                    "man" to "yes",
-                    "client" to "mobi",
-                    "hash" to key,
-                ),
+                params = v1Params,
                 encryptType = "android",
             )
+        }.onFailure { err ->
+            android.util.Log.w("KugouLyrics", "/v1/search error hash=$hash kw='$keyword': ${err.message}")
         }.getOrNull()
-        val candidate = searchResp?.optJSONArray("candidates")?.optJSONObject(0)
-            ?: return JSONObject().put("songId", hash).put("lrc", "").put("synchronized", false)
-        val id = candidate.optString("id")
-        val accesskey = candidate.optString("accesskey")
-        if (id.isBlank() || accesskey.isBlank()) {
-            return JSONObject().put("songId", hash).put("lrc", "").put("synchronized", false)
-        }
+        return v1Resp?.optJSONArray("candidates") ?: JSONArray()
+    }
+
+    private fun fetchAndParseLyric(songId: String, id: String, accesskey: String, fmt: String): JSONObject {
         val dlResp = runCatching {
             requestJson(
                 method = "GET",
@@ -1932,23 +2126,33 @@ internal class KugouClient(
                     "client" to "android",
                     "id" to id,
                     "accesskey" to accesskey,
-                    "fmt" to "lrc",
+                    "fmt" to fmt,
                     "charset" to "utf8",
                 ),
                 encryptType = "none",
+                clearDefaultParams = true,
+                cookieOverride = "",
             )
-        }.getOrNull() ?: JSONObject()
+        }.onFailure { err ->
+            android.util.Log.w("KugouLyrics", "download error fmt=$fmt id=$id: ${err.message}")
+        }.getOrNull() ?: return emptyLyricsJson(songId)
         val content = dlResp.optString("content")
-        val decoded = if (content.isNotBlank()) {
-            runCatching { String(java.util.Base64.getDecoder().decode(content.trim()), Charsets.UTF_8) }
-                .getOrElse { KugouCrypto.decodeKrc(content) }
-        } else ""
-        return parseLrcToCoreJson(hash, decoded).also { parsed ->
-            if (decoded.isNotBlank()) {
-                synchronized(lyricsCache) { lyricsCache[key] = parsed }
-            }
+        if (content.isBlank()) return emptyLyricsJson(songId)
+        val contentType = dlResp.opt("contenttype")?.toString()?.trim()?.toIntOrNull()
+        val decoded = decodeKugouLyricContent(content, fmt, contentType)
+        if (decoded.isBlank()) return emptyLyricsJson(songId)
+        return if (fmt == "krc" && decoded.contains(Regex("""\[\d+,\d+]"""))) {
+            parseKrcToCoreJson(songId, decoded)
+        } else {
+            parseLrcToCoreJson(songId, decoded)
         }
     }
+
+    private fun emptyLyricsJson(songId: String): JSONObject = JSONObject()
+        .put("songId", songId)
+        .put("syncMode", "unsynchronized")
+        .put("metadata", JSONObject().put("offsetMs", 0))
+        .put("lines", JSONArray())
 
     private fun parseLrcToCoreJson(songId: String, rawLrc: String): JSONObject {
         val lineRegex = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?](.*)""")
@@ -1970,15 +2174,38 @@ internal class KugouClient(
         val lines = JSONArray()
         parsed.forEachIndexed { idx, (startMs, text) ->
             val endMs = parsed.getOrNull(idx + 1)?.first
-            lines.put(JSONObject()
-                .put("startMs", startMs)
-                .put("endMs", endMs ?: JSONObject.NULL)
-                .put("text", text))
+            lines.put(
+                JSONObject()
+                    .put("startMs", startMs)
+                    .put("endMs", endMs ?: JSONObject.NULL)
+                    .put("text", text)
+                    .put("translation", "")
+                    .put("romanization", "")
+                    .put("words", JSONArray()),
+            )
         }
         return JSONObject()
             .put("songId", songId)
             .put("syncMode", if (lines.length() > 0) "line" else "unsynchronized")
+            .put("metadata", JSONObject().put("offsetMs", 0))
             .put("lines", lines)
+    }
+
+    fun shareSong(hash: String): JSONObject {
+        val song = runCatching { songDetail(hash) }.getOrNull() ?: JSONObject()
+        val title = song.optString("title").ifBlank { trackMetaCache[hash.trim().lowercase(Locale.ROOT)]?.title.orEmpty() }
+            .ifBlank { hash }
+        val mixId = resolveMixSongId(hash)
+        if (mixId.isBlank() || mixId == "0") {
+            throw org.yaqmc.android.nativeui.CoreFailure("native.share.public", "该歌曲暂无公开分享链接")
+        }
+        return JSONObject()
+            .put("providerId", PROVIDER_ID)
+            .put("profileId", PROFILE_ID)
+            .put("entityKind", "song")
+            .put("entityId", hash)
+            .put("title", title)
+            .put("canonicalHttpsUrl", "https://www.kugou.com/mixsong/$mixId.html")
     }
 
     fun comments(mixsongid: String, sort: String = "hot", limit: Int = 20, cursor: String? = null): JSONObject {
@@ -2026,6 +2253,7 @@ internal class KugouClient(
             "comments mxid=$resolvedMixId sort=$sort p=$page count=${list.length()} total=${root.optInt("count", resp.optInt("count", -1))} status=${resp.optInt("status", -1)}",
         )
         val out = JSONArray()
+        val mappedRows = mutableListOf<JSONObject>()
         for (i in 0 until list.length()) {
             val c = list.optJSONObject(i) ?: continue
             val likeObj = c.optJSONObject("like")
@@ -2037,7 +2265,7 @@ internal class KugouClient(
             val location = c.optString("user_ip_location")
                 .ifBlank { c.optString("location") }
                 .ifBlank { c.optJSONObject("user_info")?.optString("location").orEmpty() }
-            out.put(JSONObject()
+            mappedRows += JSONObject()
                 .put("id", c.opt("id")?.toString().orEmpty().ifBlank { "$resolvedMixId-$page-$i" })
                 .put("author", c.optString("user_name").ifBlank { c.optString("nickname") })
                 .put("avatarUrl", normalizeArtworkUrl(c.optString("user_pic").ifBlank { c.optString("avatar") }, "100"))
@@ -2046,8 +2274,12 @@ internal class KugouClient(
                 .put("isLiked", isLiked)
                 .put("timeMs", timeMs)
                 .put("location", location)
-                .put("replyCount", c.optInt("reply_num", 0)))
+                .put("replyCount", c.optInt("reply_num", 0))
         }
+        if (sort == "new") {
+            mappedRows.sortByDescending { it.optLong("timeMs", 0L) }
+        }
+        mappedRows.forEach { out.put(it) }
         val total = root.optInt("count", resp.optInt("count", out.length()))
         val hasMore = page * pageSize < total && out.length() > 0
         return JSONObject()
@@ -2294,6 +2526,166 @@ internal class KugouClient(
     companion object {
         const val PROVIDER_ID = "kugou"
         const val PROFILE_ID = "default"
+
+        private val KRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)](.*)$""")
+        private val KRC_WORD_REGEX = Regex("""<(-?\d+),(-?\d+)(?:,-?\d+)?>([^<]*)""")
+        private val KRC_META_REGEX = Regex("""^\[[A-Za-z][A-Za-z0-9]*:""")
+        private val KRC_LANGUAGE_REGEX = Regex("""\[language:([^\]]*)]""")
+
+        /**
+         * Decodes KuGou lyric download payload matching `md3Music/lyric.rs`:
+         * `contenttype == 0` (or `krc1` binary magic) must go through XOR + zlib KRC inflate.
+         */
+        internal fun decodeKugouLyricContent(content: String, fmt: String, contentType: Int?): String {
+            val trimmed = content.trim()
+            if (trimmed.isEmpty()) return ""
+            val isBinaryKrc = fmt.equals("krc", ignoreCase = true) && (contentType == null || contentType == 0)
+            if (isBinaryKrc) {
+                val inflated = KugouCrypto.decodeKrc(trimmed)
+                if (inflated.isNotBlank()) return inflated
+            }
+            val b64Bytes = runCatching { java.util.Base64.getMimeDecoder().decode(trimmed) }.getOrNull()
+            if (b64Bytes != null && b64Bytes.size >= 4 &&
+                b64Bytes[0] == 'k'.code.toByte() && b64Bytes[1] == 'r'.code.toByte() &&
+                b64Bytes[2] == 'c'.code.toByte() && b64Bytes[3] == '1'.code.toByte()
+            ) {
+                val inflated = KugouCrypto.decodeKrc(trimmed)
+                if (inflated.isNotBlank()) return inflated
+            }
+            return b64Bytes?.let { String(it, Charsets.UTF_8) }.orEmpty()
+        }
+
+        /**
+         * Parses decoded KuGou KRC lyrics including word-by-word timing and
+         * `[language:<base64>]` translations (`type == 1`) & romanizations (`type == 0`).
+         */
+        internal fun parseKrcToCoreJson(songId: String, krcText: String): JSONObject {
+            data class RawKrcLine(
+                val startMs: Long,
+                val durationMs: Long,
+                val text: String,
+                val words: JSONArray,
+                var translation: String = "",
+                var romanization: String = "",
+            )
+
+            val rawLines = mutableListOf<RawKrcLine>()
+            var hasWords = false
+            krcText.lineSequence().forEach { lineRaw ->
+                val line = lineRaw.trim()
+                if (line.isEmpty() || KRC_META_REGEX.containsMatchIn(line)) return@forEach
+                val match = KRC_LINE_REGEX.matchEntire(line) ?: return@forEach
+                val startMs = match.groupValues[1].toLongOrNull() ?: return@forEach
+                val durMs = match.groupValues[2].toLongOrNull() ?: 0L
+                val rest = match.groupValues[3]
+                val words = JSONArray()
+                val textBuilder = StringBuilder()
+                val matches = KRC_WORD_REGEX.findAll(rest).toList()
+                if (matches.isNotEmpty()) {
+                    hasWords = true
+                    matches.forEach { w ->
+                        val offset = w.groupValues[1].toLongOrNull() ?: 0L
+                        val wd = w.groupValues[2].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        val wt = w.groupValues[3]
+                        textBuilder.append(wt)
+                        if (wt.isNotEmpty()) {
+                            val ws = (startMs + offset).coerceAtLeast(0L)
+                            words.put(JSONObject().put("startMs", ws).put("endMs", ws + wd).put("text", wt))
+                        }
+                    }
+                } else {
+                    textBuilder.append(rest.replace(Regex("""<[^>]*>"""), ""))
+                }
+                rawLines += RawKrcLine(startMs, durMs, textBuilder.toString().trim(), words)
+            }
+
+            // Parse [language:<base64>] JSON for translation (type==1) and romanization (type==0).
+            val langRaw = KRC_LANGUAGE_REGEX.find(krcText)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (langRaw.isNotEmpty() && rawLines.isNotEmpty()) {
+                val padded = langRaw + "=".repeat((4 - langRaw.length % 4) % 4)
+                val langJson = runCatching {
+                    JSONObject(String(java.util.Base64.getMimeDecoder().decode(padded), Charsets.UTF_8))
+                }.getOrNull()
+                val entries = langJson?.optJSONArray("content")
+                if (entries != null) {
+                    val nonBlankIndices = rawLines.indices.filter { rawLines[it].text.isNotEmpty() }
+                    for (i in 0 until entries.length()) {
+                        val entry = entries.optJSONObject(i) ?: continue
+                        val type = entry.optInt("type", -1)
+                        val lc = entry.optJSONArray("lyricContent") ?: continue
+                        if (lc.length() == 0) continue
+
+                        val targetIndices: List<Int> = when {
+                            lc.length() == rawLines.size -> rawLines.indices.toList()
+                            lc.length() == nonBlankIndices.size -> nonBlankIndices
+                            else -> continue
+                        }
+                        for (j in targetIndices.indices) {
+                            val parts = lc.optJSONArray(j) ?: continue
+                            val tokens = buildList {
+                                for (k in 0 until parts.length()) {
+                                    val t = parts.optString(k)
+                                    if (t.isNotEmpty()) add(t)
+                                }
+                            }
+                            if (tokens.isEmpty()) continue
+                            val row = rawLines[targetIndices[j]]
+                            when (type) {
+                                1 -> {
+                                    if (row.translation.isBlank()) {
+                                        row.translation = tokens.joinToString("").trim()
+                                    }
+                                }
+                                0 -> {
+                                    val joinedRaw = tokens.joinToString("").trim()
+                                    val looksLikeChineseTranslation =
+                                        joinedRaw.any { it.code in 0x4E00..0x9FFF } &&
+                                            joinedRaw.none { it.code in 0x3040..0x30FF }
+                                    if (looksLikeChineseTranslation && row.translation.isBlank()) {
+                                        row.translation = joinedRaw
+                                    } else if (row.romanization.isBlank()) {
+                                        val isLatinSyllables = tokens.size > 1 && tokens.all { tok ->
+                                            tok.none { ch -> ch.code in 0x2E80..0x9FFF || ch.code in 0xAC00..0xD7AF }
+                                        }
+                                        row.romanization = if (isLatinSyllables) {
+                                            tokens.joinToString(" ").replace(Regex("""\s+"""), " ").trim()
+                                        } else {
+                                            joinedRaw
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val nonEmpty = rawLines.filter { it.text.isNotEmpty() }
+            val lines = JSONArray()
+            nonEmpty.forEachIndexed { idx, row ->
+                val endMs = if (row.durationMs > 0L) row.startMs + row.durationMs
+                else nonEmpty.getOrNull(idx + 1)?.startMs
+                lines.put(
+                    JSONObject()
+                        .put("startMs", row.startMs)
+                        .put("endMs", endMs ?: JSONObject.NULL)
+                        .put("text", row.text)
+                        .put("translation", row.translation)
+                        .put("romanization", row.romanization)
+                        .put("words", row.words),
+                )
+            }
+            val syncMode = when {
+                hasWords && lines.length() > 0 -> "word"
+                lines.length() > 0 -> "line"
+                else -> "unsynchronized"
+            }
+            return JSONObject()
+                .put("songId", songId)
+                .put("syncMode", syncMode)
+                .put("metadata", JSONObject().put("offsetMs", 0))
+                .put("lines", lines)
+        }
 
         private val sharedHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

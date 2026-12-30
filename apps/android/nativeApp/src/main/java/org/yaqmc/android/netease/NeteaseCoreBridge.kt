@@ -216,6 +216,27 @@ internal class NeteaseCoreBridge(
             }
         }
 
+        // Guard cross-provider queue additions when QQ Music (Rust Core) is the active player.
+        if (!kugouPlayer.active && !player.active) {
+            when (method) {
+                "player_add_to_queue" -> {
+                    val tProvider = params.optJSONObject("track")?.optJSONObject("provider")?.optString("providerId").orEmpty()
+                    if (tProvider == NeteaseClient.PROVIDER_ID || tProvider == org.yaqmc.android.kugou.KugouClient.PROVIDER_ID) {
+                        throw CoreFailure("queue.cross_provider", "暂不支持跨平台加入当前播放队列")
+                    }
+                }
+                "player_add_tracks_to_queue" -> {
+                    val tracks = params.optJSONArray("tracks") ?: JSONArray()
+                    for (i in 0 until tracks.length()) {
+                        val tProvider = tracks.optJSONObject(i)?.optJSONObject("provider")?.optString("providerId").orEmpty()
+                        if (tProvider == NeteaseClient.PROVIDER_ID || tProvider == org.yaqmc.android.kugou.KugouClient.PROVIDER_ID) {
+                            throw CoreFailure("queue.cross_provider", "暂不支持跨平台加入当前播放队列")
+                        }
+                    }
+                }
+            }
+        }
+
         if (method == "statistics_snapshot") {
             val range = params.optString("range", "30-days")
             val base = (delegate.invoke(method, params, host) as? JSONObject) ?: JSONObject()
@@ -659,6 +680,11 @@ internal class NeteaseCoreBridge(
         "provider_delete_playlist" -> {
             val req = params.optJSONObject("request") ?: JSONObject()
             kugouClient.deletePlaylist(req.optString("playlistId"))
+        }
+
+        "catalog_share_song" -> {
+            val id = params.optString("id")
+            kugouClient.shareSong(id)
         }
 
         else -> delegate.invoke(method, params, false)

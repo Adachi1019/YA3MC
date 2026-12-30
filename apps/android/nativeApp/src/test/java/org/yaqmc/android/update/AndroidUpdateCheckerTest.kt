@@ -75,6 +75,8 @@ class AndroidUpdateCheckerTest {
     @Test
     fun `invalid or mismatched release metadata is rejected`() {
         assertNull(YaqmcVersion.parse("1.0.0-preview.1"))
+        assertEquals(YaqmcVersion.parse("0.2.2"), YaqmcVersion.parse("0.2.2-native-perf"))
+        assertEquals(YaqmcVersion.parse("0.2.2"), YaqmcVersion.parse("0.2.2-native-debug"))
         val selected = selectUpdate(
             requireNotNull(YaqmcVersion.parse("1.0.0")),
             listOf(release("1.1.0", prerelease = true)),

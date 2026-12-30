@@ -66,7 +66,7 @@ internal class NativeCatalogRepository(private val request: suspend (String, JSO
                 CatalogPage(if (track.title.isBlank()) NativeText(R.string.native_unknown_song) else NativeText(track.title), artwork = track.artwork,
                     sections = listOf(FeedSection(titleFor("song"), tracks = listOf(track))),
                     metadata = listOf(NativeText(R.string.native_song_metadata, track.json.optInt("trackNumber"), formatTime(track.duration), formats.joinToString(" / "))),
-                    links = track.artistLinks + listOfNotNull(track.albumLink), raw = track.json)
+                    links = if (target.providerId == "kugou") emptyList() else track.artistLinks + listOfNotNull(track.albumLink), raw = track.json)
             }
             "artist" -> {
                 val artist = NativeModels.detail("artist", request("provider_artist", provider().put("id", target.id)))

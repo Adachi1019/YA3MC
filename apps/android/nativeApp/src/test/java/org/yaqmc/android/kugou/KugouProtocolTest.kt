@@ -173,6 +173,123 @@ class KugouProtocolTest {
     }
 
     @Test
+    fun krcDecodeAndParseExtractsWordsTranslationAndRomanization() {
+        val langObj = org.json.JSONObject()
+            .put(
+                "content",
+                org.json.JSONArray()
+                    .put(
+                        org.json.JSONObject()
+                            .put("type", 1)
+                            .put(
+                                "lyricContent",
+                                org.json.JSONArray()
+                                    .put(org.json.JSONArray().put("这是第一句翻译"))
+                                    .put(org.json.JSONArray().put(""))
+                                    .put(org.json.JSONArray().put("这是第二句翻译")),
+                            ),
+                    )
+                    .put(
+                        org.json.JSONObject()
+                            .put("type", 0)
+                            .put(
+                                "lyricContent",
+                                org.json.JSONArray()
+                                    .put(org.json.JSONArray().put("ko").put("no").put("yo").put("ru"))
+                                    .put(org.json.JSONArray())
+                                    .put(org.json.JSONArray().put("a").put("ri").put("ga").put("to")),
+                            ),
+                    ),
+            )
+        val langB64 = java.util.Base64.getEncoder().encodeToString(langObj.toString().toByteArray(Charsets.UTF_8))
+        val krcPlain = buildString {
+            appendLine("[id:$00000000]")
+            appendLine("[ar:Tester]")
+            appendLine("[language:$langB64]")
+            appendLine("[1000,2000]<0,500,0>こ<500,500,0>の<1000,500,0>夜")
+            appendLine("[3000,500]")
+            appendLine("[4000,2000]<0,400,0>あ<400,400,0>り<800,400,0>が<1200,400,0>と")
+        }
+
+        // Encode synthetic KRC payload: zlib deflate -> XOR 16-byte key -> prepend "krc1" -> Base64.
+        val deflater = java.util.zip.Deflater()
+        deflater.setInput(krcPlain.toByteArray(Charsets.UTF_8))
+        deflater.finish()
+        val deflatedOut = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            deflatedOut.write(buf, 0, n)
+        }
+        deflater.end()
+        val deflated = deflatedOut.toByteArray()
+        val key = byteArrayOf(
+            0x40, 0x47, 0x61, 0x77, 0x5E, 0x32, 0x74, 0x47,
+            0x51, 0x36, 0x31, 0x2D, 0xCE.toByte(), 0xD2.toByte(), 0x6E, 0x69,
+        )
+        val packed = ByteArray(4 + deflated.size)
+        packed[0] = 'k'.code.toByte()
+        packed[1] = 'r'.code.toByte()
+        packed[2] = 'c'.code.toByte()
+        packed[3] = '1'.code.toByte()
+        for (i in deflated.indices) {
+            packed[4 + i] = (deflated[i].toInt() xor key[i % key.size].toInt()).toByte()
+        }
+        val b64Krc = java.util.Base64.getEncoder().encodeToString(packed)
+
+        val decoded = KugouClient.decodeKugouLyricContent(b64Krc, fmt = "krc", contentType = 0)
+        assertTrue(decoded.contains("[language:"))
+
+        val parsed = KugouClient.parseKrcToCoreJson("hash123", decoded)
+        assertEquals("word", parsed.getString("syncMode"))
+        val lines = parsed.getJSONArray("lines")
+        assertEquals(2, lines.length())
+
+        val line0 = lines.getJSONObject(0)
+        assertEquals("この夜", line0.getString("text"))
+        assertEquals("这是第一句翻译", line0.getString("translation"))
+        assertEquals("ko no yo ru", line0.getString("romanization"))
+        assertEquals(3, line0.getJSONArray("words").length())
+        assertEquals(1000L, line0.getJSONArray("words").getJSONObject(0).getLong("startMs"))
+        assertEquals(1500L, line0.getJSONArray("words").getJSONObject(0).getLong("endMs"))
+
+        val line1 = lines.getJSONObject(1)
+        assertEquals("ありがと", line1.getString("text"))
+        assertEquals("这是第二句翻译", line1.getString("translation"))
+        assertEquals("a ri ga to", line1.getString("romanization"))
+    }
+
+    @Test
+    fun krcEnglishSongWithChineseTranslationInType0MapsToTranslation() {
+        val langObj = org.json.JSONObject()
+            .put(
+                "content",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("type", 0)
+                        .put(
+                            "lyricContent",
+                            org.json.JSONArray()
+                                .put(org.json.JSONArray().put("你好世界"))
+                                .put(org.json.JSONArray().put("再见星空")),
+                        ),
+                ),
+            )
+        val langB64 = java.util.Base64.getEncoder().encodeToString(langObj.toString().toByteArray(Charsets.UTF_8))
+        val krcPlain = buildString {
+            appendLine("[language:$langB64]")
+            appendLine("[1000,1500]<0,500,0>Hello <500,500,0>world")
+            appendLine("[3000,1500]<0,500,0>Goodbye <500,500,0>sky")
+        }
+        val parsed = KugouClient.parseKrcToCoreJson("en1", krcPlain)
+        val lines = parsed.getJSONArray("lines")
+        assertEquals(2, lines.length())
+        assertEquals("你好世界", lines.getJSONObject(0).getString("translation"))
+        assertEquals("", lines.getJSONObject(0).getString("romanization"))
+        assertEquals("再见星空", lines.getJSONObject(1).getString("translation"))
+    }
+
+    @Test
     fun sessionStorePersistsDailyListenSongDoneFlag() {
         val mem = object : KugouStorage {
             val s = mutableMapOf<String, String>()

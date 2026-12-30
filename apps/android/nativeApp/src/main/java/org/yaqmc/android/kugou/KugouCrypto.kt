@@ -259,7 +259,7 @@ internal object KugouCrypto {
 
     /** Decodes base64-encoded KRC lyrics (skip 4-byte magic, XOR 16-byte key, zlib inflate). */
     fun decodeKrc(base64Content: String): String {
-        val raw = runCatching { Base64.getDecoder().decode(base64Content.trim()) }.getOrNull() ?: return ""
+        val raw = runCatching { Base64.getMimeDecoder().decode(base64Content.trim()) }.getOrNull() ?: return ""
         if (raw.size <= 4) return ""
         val xored = ByteArray(raw.size - 4)
         for (i in xored.indices) {

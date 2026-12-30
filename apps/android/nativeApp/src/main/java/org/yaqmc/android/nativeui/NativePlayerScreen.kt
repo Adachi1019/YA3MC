@@ -271,7 +271,8 @@ private fun PlayerSongInfo(track: Track, player: PlayerState, model: NativeViewM
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             QualityPicker(player.selection.requested, player.selection, enabled = available && !qualityBusy, compact = true, providerId = track.providerId) { model.changeQuality(it, current = true) }
             track.albumLink?.let { album ->
-                Text(album.title, Modifier.weight(1f).clickable(enabled = available && album.id.isNotBlank()) {
+                val albumClickable = available && album.id.isNotBlank() && track.providerId != "kugou"
+                Text(album.title, Modifier.weight(1f).clickable(enabled = albumClickable) {
                     model.navigate(NativeRoute("album", album.id, providerId = track.providerId, profileId = track.profileId))
                 }.padding(start = 8.dp, top = 8.dp, bottom = 8.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)

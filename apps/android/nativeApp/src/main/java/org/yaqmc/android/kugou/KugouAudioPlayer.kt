@@ -743,7 +743,8 @@ internal class KugouAudioPlayer(
     fun findTrackByHash(hash: String): JSONObject? {
         val target = hash.trim().lowercase(Locale.ROOT)
         if (target.isEmpty()) return null
-        return entries.firstOrNull { extractTrackHash(it.track).lowercase(Locale.ROOT) == target }?.track
+        val snapshot = runCatching { entries.toList() }.getOrElse { return null }
+        return snapshot.firstOrNull { extractTrackHash(it.track).lowercase(Locale.ROOT) == target }?.track
     }
 
     private fun extractTrackHash(track: JSONObject): String {
@@ -1031,6 +1032,8 @@ internal class KugouAudioPlayer(
                     withContext(Dispatchers.IO) {
                         client.resolveSongUrl(hash, albumId, albumAudioId, requestedQuality)
                     }
+                }.onFailure { err ->
+                    android.util.Log.w("KugouPlayer", "resolveSongUrl failed hash=$hash q=$requestedQuality: ${err.message}")
                 }.getOrNull()
             }
             if (epoch != loadEpoch || !active) return@launch
@@ -1095,6 +1098,10 @@ internal class KugouAudioPlayer(
                 emitSnapshot()
             } else if (currentIndex in entries.indices) {
                 cancelIdleRelease()
+                val recovering = phase in setOf("fatal-error", "recoverable-error")
+                if (recovering) {
+                    entries.getOrNull(currentIndex)?.let { removeUrlCacheForHash(extractTrackHash(it.track)) }
+                }
                 val seekTo = pendingRestoreSeekMs.takeIf { it > 0L } ?: positionMs
                 pendingRestoreSeekMs = 0L
                 loadCurrentTrack(seekTo, autoPlay = true)
