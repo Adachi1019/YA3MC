@@ -286,7 +286,7 @@ internal class KugouAudioPlayer(
     private val progressTick = object : Runnable {
         override fun run() {
             val player = exoPlayer ?: return
-            if (!active || !isPlaying || !CoreManager.isForeground) return
+            if (!active || !isPlaying || !CoreManager.isUiVisible) return
             recordPositionMs(player.currentPosition)
             val d = player.duration
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
@@ -298,7 +298,7 @@ internal class KugouAudioPlayer(
     private val bgCalibrationTick = object : Runnable {
         override fun run() {
             val player = exoPlayer ?: return
-            if (!active || !isPlaying || CoreManager.isForeground) return
+            if (!active || !isPlaying || CoreManager.isUiVisible) return
             recordPositionMs(player.currentPosition)
             val d = player.duration
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
@@ -337,7 +337,7 @@ internal class KugouAudioPlayer(
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
             persistPlaybackState(positionMs)
             emitSnapshot()
-            if (!CoreManager.isForeground) {
+            if (!CoreManager.isUiVisible) {
                 mainHandler.postDelayed(bgCalibrationTick, BG_CALIBRATION_INTERVAL_MS)
             }
         }
@@ -353,7 +353,7 @@ internal class KugouAudioPlayer(
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
             emitSnapshot()
             mainHandler.removeCallbacks(progressTick)
-            if (CoreManager.isForeground) {
+            if (CoreManager.isUiVisible) {
                 mainHandler.postDelayed(progressTick, POWER_SAVING_PROGRESS_MS)
             }
         }
@@ -490,7 +490,7 @@ internal class KugouAudioPlayer(
                         android.util.Log.i("KugouPlayer", "gapless auto-transition idx=$currentIndex title=${entry.track.optString("title")}")
                         if (nowPlaying) {
                             schedulePreResolveIfNeeded()
-                            if (CoreManager.isForeground) {
+                            if (CoreManager.isUiVisible) {
                                 mainHandler.removeCallbacks(progressTick)
                                 mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
@@ -554,7 +554,7 @@ internal class KugouAudioPlayer(
                             phase = "playing"
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
-                            if (CoreManager.isForeground) {
+                            if (CoreManager.isUiVisible) {
                                 mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
@@ -1208,7 +1208,7 @@ internal class KugouAudioPlayer(
             recordPositionMs(target)
             if (isPlaying) {
                 schedulePreResolveIfNeeded()
-                if (CoreManager.isForeground) {
+                if (CoreManager.isUiVisible) {
                     mainHandler.removeCallbacks(progressTick)
                     mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                 }

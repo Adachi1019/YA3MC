@@ -53,6 +53,10 @@ object CoreManager {
     @Volatile var externalPositionProvider: (() -> Long?)? = null
     @Volatile var isForeground: Boolean = true
         private set
+    @Volatile var isRearDisplayVisible: Boolean = false
+        private set
+    /** True whenever either the main screen or the rear display is actively visible to the user. */
+    val isUiVisible: Boolean get() = isForeground || isRearDisplayVisible
     @Volatile var onForegroundChanged: ((Boolean) -> Unit)? = null
 
     fun initialize(context: Context, buildJson: String, callback: Callback? = null) {
@@ -130,20 +134,41 @@ object CoreManager {
 
     fun setLifecycle(state: String) {
         val foreground = state == "foreground"
-        val changed = foreground != isForeground
+        val wasActive = isForeground || isRearDisplayVisible
         isForeground = foreground
-        if (changed) {
+        val nowActive = isForeground || isRearDisplayVisible
+        if (wasActive != nowActive) {
             bgRustFilter.reset()
-            if (foreground) {
+            if (nowActive) {
                 _audioBackend?.resumeProgressUpdates()
             } else {
                 _audioBackend?.syncPositionNow()
             }
-            onForegroundChanged?.invoke(foreground)
+            onForegroundChanged?.invoke(nowActive)
         }
         val activeHandle = handle
         if (initialized.get() && activeHandle != 0L) {
-            nativeSetLifecycle(activeHandle, state)
+            nativeSetLifecycle(activeHandle, if (nowActive) "foreground" else state)
+        }
+    }
+
+    fun setRearDisplayVisible(visible: Boolean) {
+        if (visible == isRearDisplayVisible) return
+        val wasActive = isForeground || isRearDisplayVisible
+        isRearDisplayVisible = visible
+        val nowActive = isForeground || isRearDisplayVisible
+        if (wasActive != nowActive) {
+            bgRustFilter.reset()
+            if (nowActive) {
+                _audioBackend?.resumeProgressUpdates()
+            } else {
+                _audioBackend?.syncPositionNow()
+            }
+            onForegroundChanged?.invoke(nowActive)
+            val activeHandle = handle
+            if (initialized.get() && activeHandle != 0L) {
+                nativeSetLifecycle(activeHandle, if (nowActive) "foreground" else "background")
+            }
         }
     }
 
@@ -227,7 +252,7 @@ object CoreManager {
 
         fun onCoreEvent(sequence: Long, channel: String, json: String) {
             if (!bgRustFilter.shouldDispatch(
-                    isForeground = isForeground,
+                    isForeground = isForeground || isRearDisplayVisible,
                     activeEngine = activeEngineOwner.engine,
                     channel = channel,
                     json = json,

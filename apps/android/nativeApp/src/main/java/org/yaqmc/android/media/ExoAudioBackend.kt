@@ -73,7 +73,7 @@ class ExoAudioBackend(context: Context) {
 
     private val progressUpdater = object : Runnable {
         override fun run() {
-            if (!isPlaying || !CoreManager.isForeground) return
+            if (!isPlaying || !CoreManager.isUiVisible) return
             currentPositionMs = exoPlayer.currentPosition
             val playerDuration = exoPlayer.duration
             if (playerDuration != C.TIME_UNSET) {
@@ -91,7 +91,7 @@ class ExoAudioBackend(context: Context) {
      */
     private val bgCalibrationUpdater = object : Runnable {
         override fun run() {
-            if (!isPlaying || CoreManager.isForeground) return
+            if (!isPlaying || CoreManager.isUiVisible) return
             currentPositionMs = exoPlayer.currentPosition
             val playerDuration = exoPlayer.duration
             if (playerDuration != C.TIME_UNSET) {
@@ -114,7 +114,7 @@ class ExoAudioBackend(context: Context) {
                 durationMs = playerDuration
             }
             reportState()
-            if (!CoreManager.isForeground) {
+            if (!CoreManager.isUiVisible) {
                 mainHandler.postDelayed(bgCalibrationUpdater, BG_CALIBRATION_INTERVAL_MS)
             }
         }
@@ -132,7 +132,7 @@ class ExoAudioBackend(context: Context) {
             }
             reportState()
             mainHandler.removeCallbacks(progressUpdater)
-            if (CoreManager.isForeground) {
+            if (CoreManager.isUiVisible) {
                 mainHandler.postDelayed(progressUpdater, PROGRESS_UPDATE_INTERVAL_MS)
             }
         }
@@ -237,7 +237,7 @@ class ExoAudioBackend(context: Context) {
                 mainHandler.removeCallbacks(progressUpdater)
                 mainHandler.removeCallbacks(bgCalibrationUpdater)
                 if (playing) {
-                    if (CoreManager.isForeground) {
+                    if (CoreManager.isUiVisible) {
                         mainHandler.postDelayed(progressUpdater, FIRST_BEAT_CALIBRATION_MS)
                     } else {
                         mainHandler.postDelayed(bgCalibrationUpdater, BG_INITIAL_CALIBRATION_DELAY_MS)
@@ -439,7 +439,7 @@ class ExoAudioBackend(context: Context) {
             if (epoch != loadEpoch.get()) return@post
             exoPlayer.seekTo(positionMs)
             currentPositionMs = positionMs
-            if (isPlaying && CoreManager.isForeground) {
+            if (isPlaying && CoreManager.isUiVisible) {
                 mainHandler.removeCallbacks(progressUpdater)
                 mainHandler.postDelayed(progressUpdater, FIRST_BEAT_CALIBRATION_MS)
             }

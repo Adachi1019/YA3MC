@@ -263,7 +263,7 @@ internal class NeteaseAudioPlayer(
     private val progressTick = object : Runnable {
         override fun run() {
             val player = exoPlayer ?: return
-            if (!active || !isPlaying || !CoreManager.isForeground) return
+            if (!active || !isPlaying || !CoreManager.isUiVisible) return
             recordPositionMs(player.currentPosition)
             val d = player.duration
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
@@ -276,7 +276,7 @@ internal class NeteaseAudioPlayer(
     private val bgCalibrationTick = object : Runnable {
         override fun run() {
             val player = exoPlayer ?: return
-            if (!active || !isPlaying || CoreManager.isForeground) return
+            if (!active || !isPlaying || CoreManager.isUiVisible) return
             recordPositionMs(player.currentPosition)
             val d = player.duration
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
@@ -297,7 +297,7 @@ internal class NeteaseAudioPlayer(
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
             persistPlaybackState(player.currentPosition)
             emitSnapshot()
-            if (!CoreManager.isForeground) {
+            if (!CoreManager.isUiVisible) {
                 mainHandler.postDelayed(bgCalibrationTick, BG_CALIBRATION_INTERVAL_MS)
             }
         }
@@ -314,7 +314,7 @@ internal class NeteaseAudioPlayer(
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
             emitSnapshot()
             mainHandler.removeCallbacks(progressTick)
-            if (CoreManager.isForeground) {
+            if (CoreManager.isUiVisible) {
                 mainHandler.postDelayed(progressTick, 2_000L)
             }
         }
@@ -422,7 +422,7 @@ internal class NeteaseAudioPlayer(
                         logDebug("gapless auto-transition songId=$songId q=${nextSelection?.resolvedQuality.orEmpty()}")
                         if (nowPlaying) {
                             schedulePreResolveIfNeeded()
-                            if (CoreManager.isForeground) {
+                            if (CoreManager.isUiVisible) {
                                 mainHandler.removeCallbacks(progressTick)
                                 mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
@@ -483,7 +483,7 @@ internal class NeteaseAudioPlayer(
                             phase = "playing"
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
-                            if (CoreManager.isForeground) {
+                            if (CoreManager.isUiVisible) {
                                 mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
@@ -772,7 +772,7 @@ internal class NeteaseAudioPlayer(
             recordPositionMs(target)
             if (isPlaying) {
                 schedulePreResolveIfNeeded()
-                if (CoreManager.isForeground) {
+                if (CoreManager.isUiVisible) {
                     mainHandler.removeCallbacks(progressTick)
                     mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                 }

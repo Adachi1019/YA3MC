@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import org.json.JSONObject
 import org.yaqmc.android.R
+import org.yaqmc.android.rear.RearDisplayController
 
 internal data class NativePlayReportState(
     val supported: Boolean = false, val loaded: Boolean = false, val enabled: Boolean = false,
@@ -54,6 +55,7 @@ internal fun Settings(model: NativeViewModel) {
     val qqPlayReport by model.qqPlayReport.collectAsStateWithLifecycle()
     val neteasePlayReport by model.neteasePlayReport.collectAsStateWithLifecycle()
     val kugouPlayReport by model.kugouPlayReport.collectAsStateWithLifecycle()
+    val rearStatus by RearDisplayController.status.collectAsStateWithLifecycle()
     LaunchedEffect(model) { model.loadPlayReport() }
     val qqPlayReportSummary = playReportSummaryText(qqPlayReport, R.string.native_play_report_summary)
     val neteasePlayReportSummary = playReportSummaryText(neteasePlayReport, R.string.native_netease_play_report_summary)
@@ -111,6 +113,15 @@ internal fun Settings(model: NativeViewModel) {
                     preferences.lyriconEnabled, model::setLyriconEnabled, tag = "settings-lyricon-output")
                 NativeSettingsDivider()
                 NativeSettingRow(stringResource(R.string.native_lyric_settings), tag = "settings-lyrics") { model.navigate(NativeRoute("lyric-settings")) }
+                NativeSettingsDivider()
+                val rearSummary = when {
+                    rearStatus.projecting -> stringResource(R.string.native_rear_display_projecting)
+                    rearStatus.hasRearDisplay -> stringResource(R.string.native_rear_display_ready, rearStatus.widthPx, rearStatus.heightPx)
+                    else -> stringResource(R.string.native_rear_display_not_found)
+                }
+                NativeSettingRow(stringResource(R.string.native_rear_display), rearSummary, tag = "settings-rear-display") {
+                    model.navigate(NativeRoute("rear-display-settings"))
+                }
             }
         }
         item {

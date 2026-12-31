@@ -239,6 +239,8 @@ dependencies {
   implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation("rustls:rustls-platform-verifier:0.1.1")
+  implementation("dev.rikka.shizuku:api:13.1.5")
+  implementation("dev.rikka.shizuku:provider:13.1.5")
   testImplementation(kotlin("test-junit"))
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.json:json:20250517")

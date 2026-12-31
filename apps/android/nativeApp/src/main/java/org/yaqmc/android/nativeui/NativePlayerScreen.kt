@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.yaqmc.android.R
+import org.yaqmc.android.rear.RearDisplayController
 
 /** The listening surface has its own chrome; playback and lyric state remain owned by the model. */
 @Composable
@@ -58,6 +59,8 @@ internal fun NowPlaying(
     }.collectAsStateWithLifecycle(initialValue = model.player.value.copy(position = 0, sampledAt = 0, revision = -1))
     val lyrics by model.lyrics.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
+    val rearStatus by RearDisplayController.status.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
     // Defer offscreen pager pre-composition until the open transition settles so tapping
     // MiniPlayer -> NowPlaying never builds both Cover and AMLLPlayer on frame 1 of the animation.
     var pagerPrecomposeReady by remember { mutableStateOf(!transitionRunning) }
@@ -92,6 +95,27 @@ internal fun NowPlaying(
                         Icon(NativeIcons.ChevronDown, stringResource(R.string.native_player_collapse), Modifier.size(30.dp))
                     }
                     PlayerTabs(pager, presetLayout, selectPage, Modifier.weight(1f))
+                    if (rearStatus.hasRearDisplay) {
+                        IconButton(
+                            onClick = {
+                                if (!rearStatus.projecting && rearStatus.channel == "none") {
+                                    model.navigate(NativeRoute("rear-display-settings"))
+                                } else {
+                                    RearDisplayController.toggle(context) { _, msg ->
+                                        if (msg.isNotBlank()) model.notify(NativeText(msg))
+                                    }
+                                }
+                            },
+                            enabled = !rearStatus.busy,
+                            modifier = Modifier.testTag("player-rear-display"),
+                        ) {
+                            Icon(
+                                NativeIcons.Devices,
+                                contentDescription = stringResource(R.string.native_rear_display_toggle),
+                                tint = if (rearStatus.projecting) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                            )
+                        }
+                    }
                     if (track != null) DevicePlaybackControl(track, model)
                     if (track != null) TrackMenu(track, model, share, playbackOptions = true, presetLayout = { selectPresetLayout(true) })
                     else Spacer(Modifier.size(48.dp))

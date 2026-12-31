@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.yaqmc.android.AndroidStartupDiagnostics
 import org.yaqmc.android.R
+import org.yaqmc.android.rear.RearDisplayController
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +94,7 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
     startupDiagnostics: AndroidStartupDiagnostics?,
 ) {
     val context = LocalContext.current
+    LaunchedEffect(context) { RearDisplayController.refreshStatus(context) }
     val preferences by model.preferences.collectAsStateWithLifecycle()
     val route by model.route.collectAsStateWithLifecycle()
     // The queue is a modal sheet over the page it was opened from.
@@ -351,6 +353,7 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
                                 "about" -> NativeAbout(model)
                                 "lyric-settings" -> NativeLyricSettings(preferences.lyrics, model::setLyrics) { model.navigate(NativeRoute("lyric-presets")) }
                                 "lyric-presets" -> NativeLyricPresets(preferences.lyricPresets, model::setLyricPresets)
+                                "rear-display-settings" -> NativeRearSettings(model)
                                 "appearance-settings" -> NativeAppearanceSettings(preferences.appearance, dark, model::setAppearance,
                                     { model.setAppearance(NativeAppearancePreferences()); model.setTheme("system") }, model::notify,
                                     preferences.theme, model::setTheme)

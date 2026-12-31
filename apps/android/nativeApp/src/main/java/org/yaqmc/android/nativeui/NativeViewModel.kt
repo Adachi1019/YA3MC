@@ -1301,6 +1301,7 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
     fun dismissMessage() { _message.value = null }
     fun notify(resource: Int) { _message.value = NativeText(resource) }
     fun notify(resource: Int, vararg args: Any) { _message.value = NativeText(resource, *args) }
+    fun notify(text: NativeText) { _message.value = text }
 
     suspend fun refreshAccount() {
         val scope = route.value.providerId to route.value.profileId
