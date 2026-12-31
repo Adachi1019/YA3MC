@@ -150,14 +150,14 @@ class NativeLyricsTest {
 
     @Test fun malformedSettingsFallBackAndOutOfRangeValuesCannotBreakLayout() {
         assertEquals(NativeLyricPreferences(), NativeLyricPreferences.decode("broken"))
-        val normalized = NativeLyricPreferences.decode("""{"fontScale":99,"lineHeight":-2,"fontWeight":42,"timingOffsetMs":-99999,"fadeWidth":9,"translation":"invalid","wordEffect":"invalid"}""")
+        val normalized = NativeLyricPreferences.decode("""{"fontScale":99,"lineHeight":-2,"fontWeight":42,"timingOffsetMs":-99999,"fadeWidth":9,"translation":"invalid","wordEffect":"jump"}""")
         assertEquals(1.45f, normalized.fontScale)
         assertEquals(1.05f, normalized.lineHeight)
         assertEquals(700, normalized.fontWeight)
         assertEquals(-2000L, normalized.timingOffsetMs)
         assertEquals(1f, normalized.fadeWidth)
         assertEquals("auto", normalized.translation)
-        assertEquals("jump", normalized.wordEffect)
+        assertFalse(normalized.json().contains("wordEffect"))
         assertEquals(NativeLyricPreferences(), NativeLyricPreferences(fontScale = Float.NaN, lineHeight = Float.POSITIVE_INFINITY, fadeWidth = Float.NaN).normalized())
     }
 

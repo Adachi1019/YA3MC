@@ -61,4 +61,28 @@ class NativeMaintenanceModelsTest {
         assertEquals(0L, stats.totalBytes)
         assertEquals(0L, stats.mediaEntries)
     }
+
+    @Test fun projectIssueUrlTargetsConfiguredRepoAndRejectsForeignHosts() {
+        val (url, tooLong) = buildProjectIssueUrl("Lyric bug", "Line 1\nLine 2", "https://github.com/mankebi290/YA3MC")
+        assertFalse(tooLong)
+        assertTrue(url.startsWith("https://github.com/mankebi290/YA3MC/issues/new?"))
+        assertTrue(isProjectIssueUrl(url, "mankebi290/YA3MC"))
+        assertTrue(isProjectIssueUrl(GITHUB_ISSUES))
+        assertEquals(GITHUB_ISSUES, FEEDBACK_URL)
+        assertFalse(isProjectIssueUrl("https://github.com/YAQMC/YAQMC-Android/issues/new", "mankebi290/YA3MC"))
+        assertFalse(isProjectIssueUrl("https://ltzu.top/yaqmc/feedback", "mankebi290/YA3MC"))
+        assertFalse(isProjectIssueUrl("http://github.com/mankebi290/YA3MC/issues/new", "mankebi290/YA3MC"))
+        assertFalse(isProjectIssueUrl("https://user@github.com/mankebi290/YA3MC/issues/new", "mankebi290/YA3MC"))
+        val (_, overLimit) = buildProjectIssueUrl("Long", "x".repeat(8_000), "https://github.com/mankebi290/YA3MC")
+        assertTrue(overLimit)
+        val branded = brandIssueReportText(
+            "[YAQMC] Crash\n- YAQMC: 0.2.7\nYAQMC Issue Reporter\nhttps://github.com/YAQMC/YAQMC-Android\nat org.yaqmc.android.MainActivity.onCreate:42",
+            "https://github.com/mankebi290/YA3MC",
+        )
+        assertTrue(branded.contains("[YA3MC] Crash"))
+        assertTrue(branded.contains("- YA3MC: 0.2.7"))
+        assertTrue(branded.contains("YA3MC Issue Reporter"))
+        assertTrue(branded.contains("https://github.com/mankebi290/YA3MC"))
+        assertTrue(branded.contains("org.yaqmc.android.MainActivity.onCreate:42"))
+    }
 }

@@ -93,7 +93,7 @@ internal data class Lyrics(
 internal data class NativeLyricPreferences(
     val translation: String = "auto", val romanization: String = "auto", val timingOffsetMs: Long = 0,
     val fontScale: Float = 1f, val fontWeight: Int = 700, val lineHeight: Float = 1.16f,
-    val wordEffect: String = "jump", val spring: Boolean = true, val scale: Boolean = true,
+    val spring: Boolean = true, val scale: Boolean = true,
     val blur: Boolean = true, val hidePassed: Boolean = false, val fadeWidth: Float = 0.5f,
 ) {
     fun normalized() = copy(
@@ -103,13 +103,12 @@ internal data class NativeLyricPreferences(
         fontScale = fontScale.finiteOr(1f).coerceIn(0.7f, 1.45f),
         fontWeight = fontWeight.takeIf { it in 400..900 && it % 100 == 0 } ?: 700,
         lineHeight = lineHeight.finiteOr(1.16f).coerceIn(1.05f, 1.6f),
-        wordEffect = wordEffect.takeIf { it in setOf("fill", "jump") } ?: "jump",
         fadeWidth = fadeWidth.finiteOr(0.5f).coerceIn(0.05f, 1f),
     )
 
     fun json(): String = JSONObject().put("version", 1).put("translation", translation).put("romanization", romanization)
         .put("timingOffsetMs", timingOffsetMs).put("fontScale", fontScale).put("fontWeight", fontWeight).put("lineHeight", lineHeight)
-        .put("wordEffect", wordEffect).put("spring", spring).put("scale", scale).put("blur", blur)
+        .put("spring", spring).put("scale", scale).put("blur", blur)
         .put("hidePassed", hidePassed).put("fadeWidth", fadeWidth).toString()
 
     companion object {
@@ -119,7 +118,7 @@ internal data class NativeLyricPreferences(
             NativeLyricPreferences(
                 value.text("translation", "auto"), value.text("romanization", "auto"), value.optLong("timingOffsetMs"),
                 value.optDouble("fontScale", 1.0).toFloat(), value.optInt("fontWeight", 700), value.optDouble("lineHeight", 1.16).toFloat(),
-                value.text("wordEffect", "jump"), value.optBoolean("spring", true), value.optBoolean("scale", true),
+                value.optBoolean("spring", true), value.optBoolean("scale", true),
                 value.optBoolean("blur", true), value.optBoolean("hidePassed"), value.optDouble("fadeWidth", 0.5).toFloat(),
             ).normalized()
         }.getOrDefault(NativeLyricPreferences())

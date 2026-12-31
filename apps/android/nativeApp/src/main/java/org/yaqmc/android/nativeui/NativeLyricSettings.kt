@@ -14,6 +14,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import org.yaqmc.android.R
 
 @Composable
@@ -30,7 +32,7 @@ internal fun NativeLyricSettings(settings: NativeLyricPreferences, change: (Nati
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
-                    PreferenceSlider(stringResource(R.string.native_lyric_offset), settings.timingOffsetMs.toFloat(), -2000f..2000f, "${settings.timingOffsetMs} ms", steps = 79, formatLabel = { "${it.toLong()} ms" }) { change(settings.copy(timingOffsetMs = it.toLong())) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_offset), settings.timingOffsetMs.toFloat(), -2000f..2000f, "${settings.timingOffsetMs} ms", steps = 79, formatLabel = { "${it.roundToLong()} ms" }) { change(settings.copy(timingOffsetMs = it.roundToLong())) }
                     Text(stringResource(R.string.native_lyric_offset_hint), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -41,8 +43,7 @@ internal fun NativeLyricSettings(settings: NativeLyricPreferences, change: (Nati
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
-                    PreferenceChoices(stringResource(R.string.native_lyric_word_effect), settings.wordEffect, listOf("fill" to stringResource(R.string.native_lyric_fill), "jump" to stringResource(R.string.native_lyric_jump))) { change(settings.copy(wordEffect = it)) }
-                    PreferenceSlider(stringResource(R.string.native_lyric_font_scale), settings.fontScale, 0.7f..1.45f, "${(settings.fontScale * 100).toInt()}%", formatLabel = { "${(it * 100).toInt()}%" }) { change(settings.copy(fontScale = it)) }
+                    PreferenceSlider(stringResource(R.string.native_lyric_font_scale), settings.fontScale, 0.7f..1.45f, "${(settings.fontScale * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) { change(settings.copy(fontScale = it)) }
                     PreferenceChoices(stringResource(R.string.native_lyric_font_weight), settings.fontWeight.toString(), (400..900 step 100).map { it.toString() to it.toString() }) { change(settings.copy(fontWeight = it.toInt())) }
                     PreferenceSlider(stringResource(R.string.native_lyric_line_height), settings.lineHeight, 1.05f..1.6f, String.format(Locale.ROOT, "%.2f", settings.lineHeight), formatLabel = { String.format(Locale.ROOT, "%.2f", it) }) { change(settings.copy(lineHeight = it)) }
                 }

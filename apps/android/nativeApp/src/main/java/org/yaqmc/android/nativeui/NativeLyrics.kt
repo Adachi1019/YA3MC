@@ -24,11 +24,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -57,7 +54,6 @@ import kotlinx.coroutines.isActive
 import org.yaqmc.android.R
 import kotlin.math.abs
 import kotlin.math.roundToLong
-import kotlin.math.sin
 
 private const val LYRIC_CLOCK_DEADBAND_MS = 6L
 private const val LYRIC_CLOCK_SLEW_HORIZON_MS = 500.0
@@ -330,9 +326,7 @@ private fun LegacyLyricList(
     }
 }
 
-private data class WordRun(val span: LyricWordSpan, val rects: List<Rect>, val width: Float, val rtl: Boolean) {
-    val path = Path().apply { rects.forEach(::addRect) }
-}
+private data class WordRun(val span: LyricWordSpan, val rects: List<Rect>, val width: Float, val rtl: Boolean)
 
 /** Text stays a single layout: wrapping, spaces, CJK and accessibility match the unpainted text. */
 @Composable
@@ -350,7 +344,6 @@ private fun TimedLyricText(line: LyricLine, selected: Boolean, lyrics: Lyrics, c
     } }.orEmpty() }
     val foreground = MaterialTheme.colorScheme.primary
     val base = MaterialTheme.colorScheme.onBackground.copy(alpha = if (selected) 0.65f else 0.55f)
-    val jumpHeight = with(LocalDensity.current) { 4.dp.toPx() }
     Box {
         Text(line.text, Modifier.fillMaxWidth(), fontSize = size.sp, lineHeight = (size * settings.lineHeight).sp,
             fontWeight = FontWeight(settings.fontWeight), color = if (legacyShadow != null) Color.Transparent else if (selected && runs.isNotEmpty()) Color.Transparent else if (selected) foreground else base,
@@ -359,28 +352,24 @@ private fun TimedLyricText(line: LyricLine, selected: Boolean, lyrics: Lyrics, c
         if (selected && runs.isNotEmpty()) Canvas(Modifier.matchParentSize()) {
             val measured = layout ?: return@Canvas
             val time = lyrics.time(clock.value, settings.timingOffsetMs)
-            val jumping = if (settings.wordEffect == "jump") runs.filter { time > it.span.word.start && time < it.span.word.end } else emptyList()
-            val cutouts = Path().apply { jumping.forEach { run -> run.rects.forEach(::addRect) } }
-            clipPath(cutouts, ClipOp.Difference) { drawText(measured, color = base) }
+            drawText(measured, color = base)
             for (run in runs) {
                 val progress = run.span.word.progress(time)
                 if (progress <= 0f) continue
-                val lift = if (run in jumping) sin(progress * Math.PI).toFloat() * jumpHeight else 0f
-                translate(top = -lift) {
-                    if (lift > 0f) clipPath(run.path) { drawText(measured, color = base) }
-                    var consumed = 0f
-                    for (rect in run.rects) {
-                        val fade = (run.width * settings.fadeWidth * 0.25f).coerceAtLeast(1f)
-                        val front = progress * (run.width + fade) - consumed
-                        val edge = if (run.rtl) rect.right - front else rect.left + front
-                        val brush = Brush.linearGradient(
-                            colors = listOf(foreground, foreground.copy(alpha = 0f)),
-                            start = Offset(edge + if (run.rtl) fade else -fade, 0f), end = Offset(edge, 0f),
-                        )
-                        // The accessible Text uses transparent ink. Override its inherited alpha.
-                        clipPath(Path().apply { addRect(rect) }) { drawText(measured, brush = brush, alpha = 1f) }
-                        consumed += rect.width
+                var consumed = 0f
+                for (rect in run.rects) {
+                    val fade = (run.width * settings.fadeWidth * 0.25f).coerceAtLeast(1f)
+                    val front = progress * (run.width + fade) - consumed
+                    val edge = if (run.rtl) rect.right - front else rect.left + front
+                    val brush = Brush.linearGradient(
+                        colors = listOf(foreground, foreground.copy(alpha = 0f)),
+                        start = Offset(edge + if (run.rtl) fade else -fade, 0f), end = Offset(edge, 0f),
+                    )
+                    // The accessible Text uses transparent ink. Override its inherited alpha.
+                    clipRect(left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom) {
+                        drawText(measured, brush = brush, alpha = 1f)
                     }
+                    consumed += rect.width
                 }
             }
         }

@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import kotlin.math.roundToInt
 import org.yaqmc.android.R
 
 @Composable
@@ -338,9 +339,9 @@ internal fun NativeLyricPresets(settings: NativeLyricPresetPreferences, change: 
                         "vinyl" to stringResource(R.string.native_preset_vinyl),
                     )) { edit(draft.copy(layout = it)) }
                     PreferenceSlider(stringResource(R.string.native_preset_lyrics_share), draft.lyricsFraction, 0.35f..0.75f,
-                        "${(draft.lyricsFraction * 100).toInt()}%") { edit(draft.copy(lyricsFraction = it)) }
+                        "${(draft.lyricsFraction * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) { edit(draft.copy(lyricsFraction = it)) }
                     PreferenceSlider(stringResource(R.string.native_preset_artwork_size), draft.artworkScale, 0.7f..1.35f,
-                        "${(draft.artworkScale * 100).toInt()}%") { edit(draft.copy(artworkScale = it)) }
+                        "${(draft.artworkScale * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) { edit(draft.copy(artworkScale = it)) }
                     PreferenceSwitch(stringResource(R.string.native_preset_show_artwork), draft.showArtwork,
                         modifier = Modifier.testTag("preset-artwork-visible")) { edit(draft.copy(showArtwork = it)) }
                     PreferenceSwitch(stringResource(R.string.native_preset_show_metadata), draft.showMetadata,
@@ -348,7 +349,7 @@ internal fun NativeLyricPresets(settings: NativeLyricPresetPreferences, change: 
                     PreferenceSwitch(stringResource(R.string.native_preset_metadata_first), draft.metadataFirst,
                         modifier = Modifier.testTag("preset-metadata-first")) { edit(draft.copy(metadataFirst = it)) }
                     PreferenceSlider(stringResource(R.string.native_preset_metadata_size), draft.metadataScale,
-                        0.7f..1.35f, "${(draft.metadataScale * 100).toInt()}%") {
+                        0.7f..1.35f, "${(draft.metadataScale * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) {
                         edit(draft.copy(metadataScale = it))
                     }
                     PreferenceSwitch(stringResource(R.string.native_preset_lock_artwork), draft.artworkLocked,
@@ -358,13 +359,13 @@ internal fun NativeLyricPresets(settings: NativeLyricPresetPreferences, change: 
                     PreferenceSwitch(stringResource(R.string.native_preset_artwork_on_top), draft.artworkOnTop,
                         modifier = Modifier.testTag("preset-artwork-on-top")) { edit(draft.copy(artworkOnTop = it)) }
                     PreferenceSlider(stringResource(R.string.native_preset_lyrics_size), draft.lyricsScale,
-                        0.7f..1.35f, "${(draft.lyricsScale * 100).toInt()}%") {
+                        0.7f..1.35f, "${(draft.lyricsScale * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) {
                         edit(draft.copy(lyricsScale = it))
                     }
                     PreferenceSwitch(stringResource(R.string.native_preset_lock_lyrics), draft.lyricsLocked,
                         modifier = Modifier.testTag("preset-lyrics-locked")) { edit(draft.copy(lyricsLocked = it)) }
                     PreferenceSlider(stringResource(R.string.native_preset_transport_size), draft.transportScale,
-                        0.7f..1.35f, "${(draft.transportScale * 100).toInt()}%") {
+                        0.7f..1.35f, "${(draft.transportScale * 100).roundToInt()}%", formatLabel = { "${(it * 100).roundToInt()}%" }) {
                         edit(draft.copy(transportScale = it))
                     }
                     PreferenceSwitch(stringResource(R.string.native_preset_lock_transport), draft.transportLocked,

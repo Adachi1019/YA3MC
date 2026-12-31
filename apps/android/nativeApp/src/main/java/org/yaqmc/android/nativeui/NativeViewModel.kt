@@ -1601,8 +1601,11 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
                         .put("summary", summary).put("description", description))
                     .put("request", JSONObject())
                     .put("hostDetails", androidSupportText(details)))
+                val title = brandIssueReportText(result.text("title"))
+                val body = brandIssueReportText(result.text("body"))
+                val (issueUrl, tooLong) = buildProjectIssueUrl(title, body)
                 _issueState.value = NativeIssueState(draftKey = draftKey, preview = NativeIssuePreview(
-                    result.text("title"), result.text("body"), result.text("url"), result.optBoolean("tooLongForBrowser")))
+                    title, body, issueUrl, tooLong || result.optBoolean("tooLongForBrowser")))
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { _issueState.value = NativeIssueState(draftKey = draftKey, error = true) }
         }
@@ -1621,13 +1624,17 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
         _issueState.value = _issueState.value.copy(busy = true)
         action {
             try {
-                core.invoke("issue_reporter_validate_url", JSONObject().put("url", url))
+                if (!isProjectIssueUrl(url)) throw CoreFailure("core.protocol", "")
                 if (preview.tooLong) {
-                    val copyResult = copyFeedbackReport(context, preview.text, openWebsite = false)
-                    notify(copyResult)
-                    if (copyResult == R.string.native_issue_copy_failed) return@action
+                    notify(copyFeedbackReport(context, preview.text, openWebsite = true))
+                    return@action
                 }
-                openProjectUrl(context, url)
+                try {
+                    openProjectUrl(context, url)
+                } catch (_: Exception) {
+                    val copied = copyFeedbackReport(context, preview.text, openWebsite = false)
+                    notify(if (copied == R.string.native_issue_copied) R.string.native_issue_browser_unavailable else copied)
+                }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { _message.value = errorText(error, R.string.native_issue_failed) }
             finally { _issueState.value = _issueState.value.copy(busy = false) }
@@ -1702,7 +1709,7 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
         action {
             try {
                 val directory = File(getApplication<Application>().cacheDir, "diagnostics")
-                val file = File(directory, "YAQMC-diagnostics-" + System.currentTimeMillis() + ".zip")
+                val file = File(directory, "YA3MC-diagnostics-" + System.currentTimeMillis() + ".zip")
                 val target = exportDiagnosticBundle(file)
                 val uri = FileProvider.getUriForFile(context, context.packageName + ".diagnostics", target)
                 val send = Intent(Intent.ACTION_SEND).apply {

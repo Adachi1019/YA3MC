@@ -300,7 +300,7 @@ class NativeMaintenanceUiTest {
                 assertEquals("Reviewed title\n\nReviewed details", report?.getItemAt(0)?.text?.toString())
                 assertTrue(report?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true)
                 assertEquals(Intent.ACTION_VIEW, opened?.action)
-                assertEquals("https://ltzu.top/yaqmc/feedback", opened?.dataString)
+                assertEquals(GITHUB_ISSUES, opened?.dataString)
                 assertEquals(R.string.native_issue_paste_on_site, model.message.value?.resource)
             } finally {
                 if (previous != null) clipboard.setPrimaryClip(previous)

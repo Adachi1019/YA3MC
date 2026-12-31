@@ -222,7 +222,7 @@ internal fun NativeAppearanceSettings(
                 NativeSettingRow(stringResource(R.string.native_theme), nativeThemeLabel(theme), "settings-theme") { themeDialog = true }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
-                    PreferenceSlider(stringResource(R.string.native_interface_scale), settings.fontScale.toFloat(), 80f..130f, "${settings.fontScale}%", steps = 49) { change(settings.copy(fontScale = it.toInt())) }
+                    PreferenceSlider(stringResource(R.string.native_interface_scale), settings.fontScale.toFloat(), 80f..130f, "${settings.fontScale}%", steps = 49, formatLabel = { "${it.roundToInt()}%" }) { change(settings.copy(fontScale = it.roundToInt())) }
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
@@ -277,12 +277,12 @@ internal fun NativeAppearanceSettings(
                 if (settings.background in setOf("image", "artwork")) {
                     NativeSettingsDivider()
                     NativeSettingsBlock {
-                        PreferenceSlider(stringResource(R.string.native_background_influence), settings.influence.toFloat(), 0f..100f, "${settings.influence}%") { change(settings.copy(influence = it.toInt())) }
+                        PreferenceSlider(stringResource(R.string.native_background_influence), settings.influence.toFloat(), 0f..100f, "${settings.influence}%", formatLabel = { "${it.roundToInt()}%" }) { change(settings.copy(influence = it.roundToInt())) }
                     }
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {
-                    PreferenceSlider(stringResource(R.string.native_surface_opacity), settings.opacity.toFloat(), 85f..100f, "${settings.opacity}%") { change(settings.copy(opacity = it.toInt())) }
+                    PreferenceSlider(stringResource(R.string.native_surface_opacity), settings.opacity.toFloat(), 85f..100f, "${settings.opacity}%", formatLabel = { "${it.roundToInt()}%" }) { change(settings.copy(opacity = it.roundToInt())) }
                 }
                 NativeSettingsDivider()
                 NativeSettingsBlock {

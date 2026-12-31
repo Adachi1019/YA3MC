@@ -13,7 +13,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,15 +23,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.Alignment
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.yaqmc.android.BuildConfig
+import java.net.URI
+import java.net.URLEncoder
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.yaqmc.android.R
-import org.yaqmc.android.DIAGNOSTIC_DESCRIPTION_MAX_BYTES
 import org.yaqmc.android.YaqmcApplication
 import org.yaqmc.android.androidSupportDetails
 import org.yaqmc.android.androidSupportText
@@ -77,8 +76,45 @@ internal fun openQqMusicUrl(context: Context, url: String) {
     openProjectUrl(context, url)
 }
 
-internal const val FEEDBACK_URL = "https://ltzu.top/yaqmc/feedback"
 internal const val GITHUB_ISSUES = "${BuildConfig.YA3MC_REPO_URL}/issues/new"
+internal const val FEEDBACK_URL = GITHUB_ISSUES
+private const val ISSUE_URL_MAX_LENGTH = 7_500
+
+internal fun buildProjectIssueUrl(
+    title: String,
+    body: String,
+    repoUrl: String = BuildConfig.YA3MC_REPO_URL,
+): Pair<String, Boolean> {
+    val base = "${repoUrl.trimEnd('/')}/issues/new"
+    fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    val url = "$base?title=${encode(title)}&body=${encode(body)}"
+    return url to (url.length > ISSUE_URL_MAX_LENGTH)
+}
+
+internal fun isProjectIssueUrl(
+    value: String,
+    slug: String = BuildConfig.YA3MC_REPO_SLUG,
+): Boolean = runCatching {
+    val uri = URI(value)
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals("github.com", ignoreCase = true) &&
+        uri.userInfo == null &&
+        uri.port == -1 &&
+        uri.path == "/$slug/issues/new"
+}.getOrDefault(false)
+
+/** Replaces upstream YAQMC brand strings from the prebuilt Rust core while preserving org.yaqmc.* stack traces. */
+internal fun brandIssueReportText(
+    value: String,
+    repoUrl: String = BuildConfig.YA3MC_REPO_URL,
+): String = value
+    .replace("https://github.com/YAQMC/YAQMC-Android", repoUrl)
+    .replace("https://github.com/YAQMC/YAQMC", repoUrl)
+    .replace("YAQMC Issue Reporter", "YA3MC Issue Reporter")
+    .replace("YAQMC diagnostics snapshot", "YA3MC diagnostics snapshot")
+    .replace("- YAQMC:", "- YA3MC:")
+    .replace("YAQMC to fit", "YA3MC to fit")
+    .replace("[YAQMC]", "[YA3MC]")
 
 internal fun copyFeedbackReport(context: Context, report: String, openWebsite: Boolean): Int {
     try {
@@ -103,11 +139,9 @@ internal fun copyFeedbackReport(context: Context, report: String, openWebsite: B
 @Composable
 internal fun NativeDiagnostics(model: NativeViewModel) {
     val state by model.diagnostics.collectAsStateWithLifecycle()
-    val upload by model.diagnosticUpload.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
-    var confirmUpload by rememberSaveable { mutableStateOf(false) }
-    val idle = !state.busy && !state.loading && !upload.busy
+    val idle = !state.busy && !state.loading
     LaunchedEffect(Unit) { model.loadDiagnostics() }
     LazyColumn(Modifier.fillMaxSize().testTag("diagnostics-list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
@@ -125,7 +159,9 @@ internal fun NativeDiagnostics(model: NativeViewModel) {
                     NativeButton(onClick = { model.navigate(NativeRoute("issue-report")) }) {
                         Text(stringResource(R.string.native_diag_report_issue))
                     }
-                    DiagnosticUploadControls(upload, idle, onOpen = { confirmUpload = true }, onRetry = model::retryDiagnosticBundle)
+                    NativeOutlinedButton(onClick = { model.openProjectLink(context, GITHUB_ISSUES) }) {
+                        Text(stringResource(R.string.native_issue_site_direct))
+                    }
                 }
             }
         }
@@ -182,7 +218,6 @@ internal fun NativeDiagnostics(model: NativeViewModel) {
     }
     if (confirmClear) Confirm(stringResource(R.string.native_diag_confirm_clear_logs),
         close = { confirmClear = false }) { model.clearDiagnosticLogs() }
-    if (confirmUpload) ConfirmDiagnosticUpload("", close = { confirmUpload = false }, submit = model::submitDiagnosticBundle)
 }
 
 @Composable
@@ -280,14 +315,11 @@ private fun FeedbackLogLevel(model: NativeViewModel) {
 @Composable
 internal fun NativeIssueReport(model: NativeViewModel) {
     val state by model.issueState.collectAsStateWithLifecycle()
-    val diagnostics by model.diagnostics.collectAsStateWithLifecycle()
-    val upload by model.diagnosticUpload.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(Unit) { model.loadDiagnostics() }
     var category by rememberSaveable { mutableStateOf("bug") }
     var summary by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
-    var confirmUpload by rememberSaveable { mutableStateOf(false) }
     val key = listOf(category, summary, description).joinToString("\u0000")
     val preview = state.preview?.takeIf { state.draftKey == key }
     val categoryLabels = listOf("bug" to R.string.native_issue_bug,
@@ -296,7 +328,7 @@ internal fun NativeIssueReport(model: NativeViewModel) {
         "other" to R.string.native_issue_other)
     LazyColumn(Modifier.fillMaxSize().testTag("issue-report-list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { NativeTextButton(onClick = { model.openProjectLink(context, FEEDBACK_URL) }) {
+        item { NativeTextButton(onClick = { model.openProjectLink(context, GITHUB_ISSUES) }) {
             Text(stringResource(R.string.native_issue_site_direct))
         } }
         item { FeedbackLogLevel(model) }
@@ -322,8 +354,6 @@ internal fun NativeIssueReport(model: NativeViewModel) {
             enabled = summary.isNotBlank() && !state.busy) {
             Text(stringResource(R.string.native_issue_preview))
         } }
-        item { DiagnosticUploadControls(upload, !diagnostics.busy && !diagnostics.loading && !upload.busy,
-            onOpen = { confirmUpload = true }, onRetry = model::retryDiagnosticBundle) }
         if (preview != null) {
             item { NativeTonalSurface {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -332,83 +362,14 @@ internal fun NativeIssueReport(model: NativeViewModel) {
                     Text(stringResource(R.string.native_issue_site_hint), style = MaterialTheme.typography.bodyMedium)
                 }
             } }
-            item { NativeButton(onClick = { model.copyIssueReport(context, openWebsite = true) }, enabled = !state.busy) {
-                Text(stringResource(R.string.native_issue_open_site))
+            item { NativeButton(onClick = { model.openIssuePreview(context) }, enabled = !state.busy) {
+                Text(stringResource(if (preview.tooLong) R.string.native_issue_copy_github else R.string.native_issue_open))
             } }
             item { NativeOutlinedButton(onClick = { model.copyIssueReport(context) }, enabled = !state.busy) {
                 Text(stringResource(R.string.native_issue_copy))
             } }
-            item { NativeTextButton(onClick = { model.openIssuePreview(context) }, enabled = !state.busy) {
-                Text(stringResource(if (preview.tooLong) R.string.native_issue_copy_github else R.string.native_issue_open))
-            } }
         }
     }
-    if (confirmUpload) {
-        val initial = listOf(summary.trim(), description.trim()).filter(String::isNotEmpty).joinToString("\n\n")
-        ConfirmDiagnosticUpload(initial, close = { confirmUpload = false }, submit = model::submitDiagnosticBundle)
-    }
-}
-
-@Composable
-private fun DiagnosticUploadControls(state: NativeDiagnosticUploadState, enabled: Boolean, onOpen: () -> Unit, onRetry: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        NativeOutlinedButton(onClick = onOpen, enabled = enabled, modifier = Modifier.testTag("diagnostics-submit")) {
-            Text(stringResource(R.string.native_diag_upload))
-        }
-        if (state.preparing) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { LoadingIndicator(Modifier.size(48.dp)) }
-            Text(stringResource(R.string.native_diag_upload_preparing))
-        }
-        state.progress?.let { progress ->
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                LoadingIndicator(progress = { progress / 100f }, modifier = Modifier.size(48.dp))
-            }
-            Text(if (progress == 100) stringResource(R.string.native_diag_upload_waiting)
-                else stringResource(R.string.native_diag_upload_sending, progress))
-        }
-        state.error?.let {
-            Text(stringResource(it), color = MaterialTheme.colorScheme.error)
-            if (state.canRetry) NativeTextButton(onClick = onRetry, enabled = enabled, modifier = Modifier.testTag("diagnostics-submit-retry")) {
-                Text(stringResource(R.string.native_retry))
-            }
-        }
-        state.receipt?.let { receipt ->
-            SelectionContainer {
-                Text(stringResource(R.string.native_diag_upload_received, receipt), modifier = Modifier.testTag("diagnostics-receipt"))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfirmDiagnosticUpload(initialDescription: String, close: () -> Unit, submit: (String) -> Unit) {
-    var description by rememberSaveable { mutableStateOf(initialDescription) }
-    val tooLong = description.trim().toByteArray(Charsets.UTF_8).size > DIAGNOSTIC_DESCRIPTION_MAX_BYTES
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(stringResource(R.string.native_diag_upload)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.native_diag_upload_consent))
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    modifier = Modifier.fillMaxWidth().testTag("diagnostics-submit-description"),
-                    label = { Text(stringResource(R.string.native_diag_upload_description)) },
-                    minLines = 2,
-                    maxLines = 5,
-                    isError = tooLong,
-                    supportingText = { if (tooLong) Text(stringResource(R.string.native_diag_upload_description_long)) },
-                )
-            }
-        },
-        confirmButton = {
-            NativeButton(onClick = { submit(description); close() }, enabled = !tooLong, modifier = Modifier.testTag("diagnostics-submit-confirm")) {
-                Text(stringResource(R.string.native_diag_upload_confirm))
-            }
-        },
-        dismissButton = { NativeTextButton(onClick = close) { Text(stringResource(R.string.native_cancel)) } },
-    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

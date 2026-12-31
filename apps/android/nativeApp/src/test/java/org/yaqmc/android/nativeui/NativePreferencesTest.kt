@@ -55,7 +55,7 @@ class NativePreferencesTest {
 
     @Test fun lyricsSurviveRestartWithoutOverwritingThemeLanguageOrUnknownKeys() {
         val storage = MemoryPreferences(mutableMapOf("theme" to "dark", "language" to "zh-CN", "future-setting" to "keep"))
-        val settings = NativeLyricPreferences("hide", "show", -850, 1.3f, 500, 1.4f, "fill", false, false, false, true, 0.2f)
+        val settings = NativeLyricPreferences("hide", "show", -850, 1.3f, 500, 1.4f, false, false, false, true, 0.2f)
         val store = NativePreferenceStore(storage)
         store.setLyrics(settings)
         store.setTheme("light")

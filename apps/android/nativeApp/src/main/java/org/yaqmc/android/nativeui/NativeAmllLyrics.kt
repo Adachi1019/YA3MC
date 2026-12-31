@@ -169,13 +169,18 @@ internal fun AmllLyricList(
                 return@repeatOnLifecycle
             }
             if (livePlayer != null) {
-                state.updatePlaybackState(true)
+                val initWall = System.currentTimeMillis()
+                val initState = livePlayer.value
+                val initAge = if (initState.sampledAt > 0L) (initWall - initState.sampledAt).coerceIn(0L, 2_000L) else 0L
+                val initRaw = initState.position + initAge
+                val initClamped = if (initState.duration > 0L) initRaw.coerceAtMost(initState.duration) else initRaw
+                var lastDispatchedMs = display(initClamped)
+                state.update(lastDispatchedMs, true)
                 var anchorNanos = Long.MIN_VALUE
                 var anchorWall = 0L
                 val lyricClock = LyricClock()
                 var lastSampledAt = Long.MIN_VALUE
                 var lastSamplePosition = Long.MIN_VALUE
-                var lastDispatchedMs = Long.MIN_VALUE
                 while (isActive) {
                     withFrameNanos { frameNanos ->
                         val current = livePlayer.value
@@ -232,7 +237,7 @@ internal fun AmllLyricList(
         val size = (baseSize ?: (maxHeight.value * 0.085f).coerceIn(22f, 48f)) * settings.fontScale
         val activeColor = MaterialTheme.colorScheme.primary
         val onBgColor = MaterialTheme.colorScheme.onBackground
-        val inactiveColor = remember(onBgColor) { onBgColor.copy(alpha = 0.85f) }
+        val inactiveColor = remember(onBgColor) { onBgColor.copy(alpha = 0.62f) }
         val secondary = remember(onBgColor) { onBgColor.copy(alpha = 0.72f) }
         val style = remember(activeColor, inactiveColor, secondary, size, settings) {
             AMLLStyle(
@@ -249,7 +254,7 @@ internal fun AmllLyricList(
                 hidePassedLines = settings.hidePassed,
                 wordFadeWidthEm = (settings.fadeWidth * 2f).coerceIn(0.2f, 2f),
                 lineHeight = (size * settings.lineHeight).sp,
-                enableWordEmphasis = settings.wordEffect == "jump",
+                enableWordEmphasis = false,
             )
         }
         // Two-strip cached DstIn alpha fade: zero per-frame allocations, skips 88% of middle pixels,
@@ -300,9 +305,9 @@ internal fun AmllLyricList(
                 style = style,
                 onLineClick = { line ->
                     val targetLineStart = line.words.firstOrNull()?.startTimeMs ?: line.startTimeMs
-                    val media = targetLineStart - settings.timingOffsetMs + lyrics.offset
-                    seek(media.coerceAtLeast(0L))
-                    state.seekTo(targetLineStart.coerceAtLeast(0L))
+                    val media = (targetLineStart - settings.timingOffsetMs + lyrics.offset).coerceAtLeast(0L)
+                    seek(media)
+                    state.seekTo((media + settings.timingOffsetMs - lyrics.offset).coerceAtLeast(0L))
                 },
             )
         }
