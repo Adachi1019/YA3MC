@@ -486,7 +486,10 @@ internal class NeteaseLocalStats internal constructor(private val file: File) {
             put("topAlbums", mergeEntities("topAlbums"))
             put("qualities", mergeDims("qualities"))
             put("providers", mergeDims("providers"))
-            put("databaseBytes", a.optLong("databaseBytes").coerceAtLeast(0L) + b.optLong("databaseBytes").coerceAtLeast(0L))
+            // Keep live local DB bytes from `a` only; `b` is an imported JSON snapshot whose real
+            // on-disk footprint is `importedBaseFile.length()` (already added via `extraBytes`),
+            // not the uninstalled source app's historical SQLite database size.
+            put("databaseBytes", a.optLong("databaseBytes").coerceAtLeast(0L))
         }
     }
 
@@ -566,9 +569,10 @@ internal class NeteaseLocalStats internal constructor(private val file: File) {
                 byRange.keys().forEach { k ->
                     val snap = byRange.optJSONObject(k) ?: return@forEach
                     if (snap.optLong("recordCount") > 0L) {
-                        clean.put(k, snap)
+                        val stripped = JSONObject(snap.toString()).apply { remove("databaseBytes") }
+                        clean.put(k, stripped)
                         if (k == "all-time" || baseRecords == 0L) {
-                            baseRecords = maxOf(baseRecords, snap.optLong("recordCount"))
+                            baseRecords = maxOf(baseRecords, stripped.optLong("recordCount"))
                         }
                     }
                 }
@@ -793,8 +797,22 @@ internal class NeteaseLocalStats internal constructor(private val file: File) {
         var migratedFromLegacy = false
         synchronized(lock) {
             if (importedBaseFile.isFile) {
-                runCatching { JSONObject(importedBaseFile.readText(Charsets.UTF_8)) }.getOrNull()?.let {
-                    importedBaseByRange = it
+                runCatching { JSONObject(importedBaseFile.readText(Charsets.UTF_8)) }.getOrNull()?.let { obj ->
+                    var strippedAny = false
+                    obj.keys().forEach { k ->
+                        val snap = obj.optJSONObject(k)
+                        if (snap != null && snap.has("databaseBytes")) {
+                            snap.remove("databaseBytes")
+                            strippedAny = true
+                        }
+                    }
+                    importedBaseByRange = obj
+                    if (strippedAny) {
+                        val minified = obj.toString()
+                        writeExecutor.execute {
+                            runCatching { writeFileAtomically(importedBaseFile, minified.toByteArray(Charsets.UTF_8)) }
+                        }
+                    }
                 }
             }
             if (!file.isFile) return

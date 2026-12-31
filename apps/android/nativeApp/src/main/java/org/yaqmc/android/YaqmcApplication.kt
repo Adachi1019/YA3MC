@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import coil3.SingletonImageLoader
 import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.core.LocalDatabaseCompactor
 import org.yaqmc.android.nativeui.newNativeImageLoader
 import org.json.JSONObject
 
@@ -20,6 +21,7 @@ class YaqmcApplication : Application(), SingletonImageLoader.Factory {
 
     internal fun initializeCore() {
         startupDiagnostics.startCore()
+        LocalDatabaseCompactor.compactBeforeCoreStart(this)
         val buildJson = JSONObject()
             .put("platform", "android")
             .put("appId", packageName)

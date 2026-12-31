@@ -215,6 +215,7 @@ class NeteaseLocalStatsTest {
             .put("qualifiedListeningMs", 120_000L)
             .put("qualifiedPlayCount", 2)
             .put("completedCount", 2)
+            .put("databaseBytes", 12_000_000L)
             .put("daily", JSONArray().put(JSONObject().put("dayStartMs", now).put("listenedMs", 120_000L)))
             .put("providers", JSONArray().put(JSONObject().put("key", "qqmusic").put("listenedMs", 120_000L)))
             .put("qualities", JSONArray().put(JSONObject().put("key", "lossless").put("listenedMs", 120_000L)))
@@ -248,6 +249,8 @@ class NeteaseLocalStatsTest {
         assertEquals(120_000L, providers["qqmusic"])
         assertEquals(60_000L, providers["netease"])
         assertEquals(30_000L, providers["kugou"])
+        // Imported historical databaseBytes (12 MB) from an external export must NOT inflate local storage size.
+        assertTrue(merged.getLong("databaseBytes") < 100_000L)
     }
 
     @Test
