@@ -238,7 +238,7 @@ class ExoAudioBackend(context: Context) {
                 mainHandler.removeCallbacks(bgCalibrationUpdater)
                 if (playing) {
                     if (CoreManager.isForeground) {
-                        mainHandler.post(progressUpdater)
+                        mainHandler.postDelayed(progressUpdater, FIRST_BEAT_CALIBRATION_MS)
                     } else {
                         mainHandler.postDelayed(bgCalibrationUpdater, BG_INITIAL_CALIBRATION_DELAY_MS)
                     }
@@ -439,6 +439,10 @@ class ExoAudioBackend(context: Context) {
             if (epoch != loadEpoch.get()) return@post
             exoPlayer.seekTo(positionMs)
             currentPositionMs = positionMs
+            if (isPlaying && CoreManager.isForeground) {
+                mainHandler.removeCallbacks(progressUpdater)
+                mainHandler.postDelayed(progressUpdater, FIRST_BEAT_CALIBRATION_MS)
+            }
             reportState()
         }
     }
@@ -521,6 +525,7 @@ class ExoAudioBackend(context: Context) {
 
     companion object {
         private const val PROGRESS_UPDATE_INTERVAL_MS = 1_000L
+        private const val FIRST_BEAT_CALIBRATION_MS = 250L
         private const val BG_INITIAL_CALIBRATION_DELAY_MS = 1_500L
         private const val BG_CALIBRATION_INTERVAL_MS = 20_000L
         /** Upper bound for a load that never reaches READY or ERROR. */

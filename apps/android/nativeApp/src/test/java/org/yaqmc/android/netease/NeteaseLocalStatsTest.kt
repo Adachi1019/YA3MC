@@ -249,4 +249,34 @@ class NeteaseLocalStatsTest {
         assertEquals(60_000L, providers["netease"])
         assertEquals(30_000L, providers["kugou"])
     }
+
+    @Test
+    fun compactV2StorageDeduplicatesTrackMetadataAndShrinksOnDiskSize() {
+        val file = tempStatsFile("compact.json")
+        val now = System.currentTimeMillis()
+        val stats = NeteaseLocalStats(file)
+        repeat(100) { i ->
+            stats.record(
+                track = track("ABC123", "kugou", "这是一首很长的重复播放歌曲标题 (Live Version)", "周杰伦 / 合唱团", "十一月的萧邦特别纪念版"),
+                listenedMs = 180_000L,
+                completed = i % 2 == 0,
+                quality = "lossless",
+                timestampMs = now - (100 - i) * 1_000L,
+            )
+        }
+        assertEquals(1, stats.uniqueTrackCount())
+        Thread.sleep(250L)
+        assertTrue(file.isFile)
+        val raw = file.readText(Charsets.UTF_8)
+        assertTrue(raw.startsWith("{"))
+        // 100 verbose sessions used to exceed ~30 KB; compact v2 normalized format stays under ~4 KB!
+        assertTrue("Expected compact file < 5000 bytes, got ${raw.length}", raw.length < 5_000)
+
+        val reloaded = NeteaseLocalStats(file)
+        assertEquals(1, reloaded.uniqueTrackCount())
+        val merged = reloaded.mergeInto(JSONObject(), "7-days", nowMs = now)
+        assertEquals(100L, merged.getLong("recordCount"))
+        assertEquals(18_000_000L, merged.getLong("qualifiedListeningMs"))
+        assertEquals(50L, merged.getLong("completedCount"))
+    }
 }

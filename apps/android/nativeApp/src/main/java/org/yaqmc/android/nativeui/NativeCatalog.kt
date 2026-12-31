@@ -62,17 +62,21 @@ internal fun Catalog(model: NativeViewModel, route: NativeRoute, share: (Track) 
     val inPlaylistQuery = if (inPlaylistSearchOpen) playlistSearch.query.trim() else ""
     val isFilteringPlaylist = inPlaylistSearchOpen && inPlaylistQuery.isNotBlank()
     val supportsMv = route.providerId == "qqmusic"
-    val visibleTabs = page.tabs.filter { it.id != "mv" || supportsMv }
-    val searchKinds = listOf("song", "artist", "album", "playlist") + if (supportsMv) listOf("mv") else emptyList()
+    val visibleTabs = remember(page.tabs, supportsMv) { page.tabs.filter { it.id != "mv" || supportsMv } }
+    val searchKinds = remember(supportsMv) { listOf("song", "artist", "album", "playlist") + if (supportsMv) listOf("mv") else emptyList() }
     val activeTab = when (route.kind) {
         "discover" -> visibleTabs.find { it.id == rememberedTab }?.id ?: visibleTabs.firstOrNull()?.id.orEmpty()
         "artist" -> route.tab
         else -> ""
     }
-    val sections = page.sections.filter { it.tab == activeTab || it.tab.isBlank() }
+    val sections = remember(page.sections, activeTab) { page.sections.filter { it.tab == activeTab || it.tab.isBlank() } }
     val displaySections = remember(sections, isFilteringPlaylist, inPlaylistQuery) {
         if (!isFilteringPlaylist) sections.map { it to it.tracks }
         else sections.map { section -> section to filterPlaylistTracks(section.tracks, inPlaylistQuery) }
+    }
+    val visibleTracks = remember(sections) { sections.flatMap { it.tracks } }
+    val matchedTracks = remember(isFilteringPlaylist, displaySections, visibleTracks) {
+        if (isFilteringPlaylist) displaySections.flatMap { it.second } else visibleTracks
     }
     val subtitle = page.subtitle.resolve()
     val list = key(route, activeTab) { rememberLazyListState() }
@@ -157,8 +161,6 @@ internal fun Catalog(model: NativeViewModel, route: NativeRoute, share: (Track) 
                         modifier = Modifier.testTag("catalog-tab-${tab.id}")) { Text(tab.title.resolve()) }
                 } }
             }
-            val visibleTracks = sections.flatMap { it.tracks }
-            val matchedTracks = if (isFilteringPlaylist) displaySections.flatMap { it.second } else visibleTracks
             if (isFilteringPlaylist) {
                 if (matchedTracks.isNotEmpty()) item("playlist-search-summary") {
                     Row(Modifier.fillMaxWidth().testTag("playlist-search-summary"), verticalAlignment = Alignment.CenterVertically) {
@@ -264,7 +266,7 @@ internal fun Catalog(model: NativeViewModel, route: NativeRoute, share: (Track) 
                     }
                 } else if (!isFilteringPlaylist) {
                     section.cards.chunked(columns).forEachIndexed { rowIndex, row ->
-                        item("cards-$sectionIndex-$rowIndex") {
+                        item(key = "cards-$sectionIndex-$rowIndex", contentType = "cards-row") {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 row.forEach { card -> CatalogCard(card, model, Modifier.weight(1f), homeArtworkViewport, catalogActionsEnabled) }
                                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -273,7 +275,11 @@ internal fun Catalog(model: NativeViewModel, route: NativeRoute, share: (Track) 
                     }
                 }
                 if (!(route.kind == "home" && section.layoutKey == "radar"))
-                    itemsIndexed(displayTracks, key = { index, track -> "$sectionIndex-$index-${track.key}" }) { _, track ->
+                    itemsIndexed(
+                        displayTracks,
+                        key = { index, track -> "$sectionIndex-$index-${track.key}" },
+                        contentType = { _, _ -> "track-row" },
+                    ) { _, track ->
                         TrackRow(track, model, share, homeArtworkViewport, enabled = catalogActionsEnabled, play = { model.playTrack(section.tracks, track, section.continuation) })
                     }
             }

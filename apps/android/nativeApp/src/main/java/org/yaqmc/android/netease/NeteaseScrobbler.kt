@@ -4,11 +4,14 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Tracks real NetEase playback duration per play session and uploads listening records
- * via Folia-Android's two-step clientlog `/api/feedback/weblog` (`startplay` + `play`).
+ * via two-phase clientlog `/api/feedback/weblog`:
+ * - `startplay` dispatched when audio actually starts playing
+ * - `play` dispatched on track end/switch/stop with real elapsed duration & `playend`/`ui` end type
  */
 internal class NeteaseScrobbler(
     private val client: NeteaseClient,
@@ -24,6 +27,7 @@ internal class NeteaseScrobbler(
         val source: String,
         var accumulatedPlayingMs: Long = 0L,
         var playingSinceMs: Long? = null,
+        var startSent: Boolean = false,
         var reported: Boolean = false,
     )
 
@@ -50,19 +54,25 @@ internal class NeteaseScrobbler(
             )
             prev?.let { finalizePlayLocked(it, ended = false) }
         }
-        toFlush?.let(::dispatch)
+        toFlush?.let(::dispatchEnd)
     }
 
     fun onPlayingChanged(isPlaying: Boolean) {
         val now = clockMs()
+        var startReq: StartRequest? = null
         synchronized(lock) {
             val current = active ?: return
             if (isPlaying) {
                 if (current.playingSinceMs == null) current.playingSinceMs = now
+                if (!current.startSent) {
+                    current.startSent = true
+                    startReq = StartRequest(current.songId, current.sourceId)
+                }
             } else {
                 flushTimerLocked(current, now)
             }
         }
+        startReq?.let(::dispatchStart)
     }
 
     fun onTrackEnded() {
@@ -70,7 +80,7 @@ internal class NeteaseScrobbler(
             val current = active ?: return@synchronized null
             finalizePlayLocked(current, ended = true)
         }
-        toFlush?.let(::dispatch)
+        toFlush?.let(::dispatchEnd)
     }
 
     fun onStop() {
@@ -79,8 +89,13 @@ internal class NeteaseScrobbler(
             active = null
             current?.let { finalizePlayLocked(it, ended = false) }
         }
-        toFlush?.let(::dispatch)
+        toFlush?.let(::dispatchEnd)
     }
+
+    private data class StartRequest(
+        val songId: Long,
+        val sourceId: String?,
+    )
 
     private data class ReportRequest(
         val songId: Long,
@@ -88,6 +103,8 @@ internal class NeteaseScrobbler(
         val totalSeconds: Long?,
         val sourceId: String?,
         val source: String,
+        val completed: Boolean,
+        val startAlreadySent: Boolean,
     )
 
     private fun finalizePlayLocked(play: ActivePlay, ended: Boolean): ReportRequest? {
@@ -95,17 +112,18 @@ internal class NeteaseScrobbler(
         if (play.reported) return null
         val playedSec = play.accumulatedPlayingMs / 1000L
         val totalSec = play.durationSeconds
-        val effectiveSec = when {
-            ended && totalSec != null && totalSec > 0L -> maxOf(playedSec, totalSec)
-            totalSec != null && totalSec > 0L -> minOf(playedSec, totalSec)
-            else -> playedSec
-        }
         val threshold = when {
             totalSec != null && totalSec in 1L..60L -> maxOf(5L, totalSec / 2L)
             else -> MIN_SCROBBLE_SECONDS
         }
-        if (!ended && effectiveSec < threshold) return null
-        if (effectiveSec < 5L) return null
+        if (!ended && playedSec < threshold) return null
+        if (playedSec < 5L) return null
+        val effectiveSec = when {
+            ended && totalSec != null && totalSec > 0L && playedSec >= threshold -> maxOf(playedSec, totalSec)
+            totalSec != null && totalSec > 0L -> minOf(playedSec, totalSec)
+            else -> playedSec
+        }
+        val completed = ended || (totalSec != null && totalSec > 0L && playedSec >= totalSec * 4 / 5)
         play.reported = true
         return ReportRequest(
             songId = play.songId,
@@ -113,6 +131,8 @@ internal class NeteaseScrobbler(
             totalSeconds = totalSec,
             sourceId = play.sourceId,
             source = play.source,
+            completed = completed,
+            startAlreadySent = play.startSent,
         )
     }
 
@@ -123,21 +143,42 @@ internal class NeteaseScrobbler(
         play.playingSinceMs = null
     }
 
-    private fun dispatch(req: ReportRequest) {
-        if (!isEnabled()) return
-        if (!client.session.hasMusicU()) return
+    private fun dispatchStart(req: StartRequest) {
+        if (!isEnabled() || !client.session.hasMusicU()) return
         scope.launch {
-            client.reportListeningRecord(
+            client.reportStartPlay(songId = req.songId, sourceId = req.sourceId)
+        }
+    }
+
+    private fun dispatchEnd(req: ReportRequest) {
+        if (!isEnabled() || !client.session.hasMusicU()) return
+        scope.launch {
+            var ok = client.reportListeningRecord(
                 songId = req.songId,
                 playedSeconds = req.playedSeconds,
                 totalSeconds = req.totalSeconds,
                 sourceId = req.sourceId,
                 source = req.source,
+                completed = req.completed,
+                skipStartPlay = req.startAlreadySent,
             )
+            if (!ok && client.lastScrobbleError.let { it.contains("HTTP 5") || it.contains("timeout", true) || it.contains("Unable to resolve", true) }) {
+                delay(RETRY_BACKOFF_MS)
+                client.reportListeningRecord(
+                    songId = req.songId,
+                    playedSeconds = req.playedSeconds,
+                    totalSeconds = req.totalSeconds,
+                    sourceId = req.sourceId,
+                    source = req.source,
+                    completed = req.completed,
+                    skipStartPlay = req.startAlreadySent,
+                )
+            }
         }
     }
 
     companion object {
         const val MIN_SCROBBLE_SECONDS = 30L
+        private const val RETRY_BACKOFF_MS = 1_500L
     }
 }

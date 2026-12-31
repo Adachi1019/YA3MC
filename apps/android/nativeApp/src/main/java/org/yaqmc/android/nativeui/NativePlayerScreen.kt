@@ -51,22 +51,35 @@ internal fun NowPlaying(
     presetLayout: Boolean, selectPresetLayout: (Boolean) -> Unit,
     sharedArtwork: (@Composable (Track) -> Modifier)? = null,
     movingCover: coil3.Image? = null,
+    transitionRunning: Boolean = false,
 ) {
     val player by remember(model) {
         model.player.map { it.copy(position = 0, sampledAt = 0, revision = -1) }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = model.player.value.copy(position = 0, sampledAt = 0, revision = -1))
     val lyrics by model.lyrics.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
-    val lyricsActive by remember(pager, presetLayout) {
+    // Defer offscreen pager pre-composition until the open transition settles so tapping
+    // MiniPlayer -> NowPlaying never builds both Cover and AMLLPlayer on frame 1 of the animation.
+    var pagerPrecomposeReady by remember { mutableStateOf(!transitionRunning) }
+    LaunchedEffect(transitionRunning) {
+        if (!transitionRunning) pagerPrecomposeReady = true
+    }
+    val lyricsActiveState = remember(pager, presetLayout) {
         derivedStateOf { presetLayout || pager.currentPage == 1 || pager.targetPage == 1 || pager.isScrollInProgress }
     }
-    val clock = rememberLyricClock(player, livePlayer = model.player, highFrequency = lyricsActive)
+    val useAmllSynced = lyrics.synchronized && lyrics.lines.any { it.start != null }
     val track = player.current
     val scope = rememberCoroutineScope()
-    val selectPage: (Int) -> Unit = { index ->
-        selectPresetLayout(false)
-        scope.launch { pager.animateScrollToPage(index) }
+    val seekTo: (Long) -> Unit = remember(model) {
+        { pos -> model.command("player_seek", JSONObject().put("positionMs", pos)) }
     }
+    val selectPage: (Int) -> Unit = remember(selectPresetLayout, scope, pager) {
+        { index ->
+            selectPresetLayout(false)
+            scope.launch { pager.animateScrollToPage(index) }
+        }
+    }
+    val beyondPageCount = if (pagerPrecomposeReady) 1 else 0
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val playerLandscape = maxWidth >= 600.dp && maxWidth > maxHeight
         val portraitHorizontalPadding = if (maxWidth < 360.dp) 20.dp else 28.dp
@@ -91,17 +104,23 @@ internal fun NowPlaying(
             } else if (playerLandscape) {
                 HorizontalPager(
                     state = pager,
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = beyondPageCount,
                     modifier = Modifier.weight(1f).fillMaxWidth().testTag("player-pages"),
                 ) { page ->
-                    val artworkModifier = if (pager.settledPage == page) sharedArtwork?.invoke(track) ?: Modifier else Modifier
                     if (page == 1) {
                         Row(Modifier.widthIn(max = NativePlayerLandscapeContentMaxWidth).fillMaxSize().padding(24.dp),
                             horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                             Column(Modifier.weight(0.48f).fillMaxHeight()) {
                                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Artwork(playerCoverImage(track.artwork), artworkModifier.size(48.dp).clickable { selectPage(0) }, movingCover = movingCover)
+                                        PagerSharedArtwork(
+                                            track = track,
+                                            page = page,
+                                            pager = pager,
+                                            sharedArtwork = sharedArtwork,
+                                            movingCover = movingCover,
+                                            modifier = Modifier.size(48.dp).clickable { selectPage(0) },
+                                        )
                                         Box(Modifier.weight(1f).padding(start = 14.dp)) { PlayerMetadata(track, model, compact = true) }
                                         PlayerFavorite(track, model)
                                     }
@@ -109,17 +128,22 @@ internal fun NowPlaying(
                                 PlayerControls(player, model, compact = true)
                             }
                             Box(Modifier.weight(0.52f).fillMaxHeight().clipToBounds()) {
-                                LyricList(lyrics, clock, preferences.lyrics,
-                                    { model.command("player_seek", JSONObject().put("positionMs", it)) },
-                                    Modifier.fillMaxSize(), baseSize = 30f, fadeEdges = true,
-                                    playing = player.playing && player.phase == "playing",
-                                    active = lyricsActive)
+                                PlayerLyricViewport(
+                                    player = player,
+                                    model = model,
+                                    lyrics = lyrics,
+                                    settings = preferences.lyrics,
+                                    seekTo = seekTo,
+                                    lyricsActiveState = lyricsActiveState,
+                                    useAmllSynced = useAmllSynced,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     } else {
                         Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                            PlayerCover(track, Modifier.weight(1f).fillMaxHeight(), artworkModifier, movingCover) { selectPage(1) }
+                            PlayerCover(track, pager, page, sharedArtwork, movingCover, transitionRunning, Modifier.weight(1f).fillMaxHeight()) { selectPage(1) }
                             Column(Modifier.weight(1f).fillMaxHeight()) {
                                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Bottom) {
                                     PlayerSongInfo(track, player, model)
@@ -131,38 +155,49 @@ internal fun NowPlaying(
                 }
             } else {
                 // Keep PlayerControls anchored outside the pager in portrait so swiping Cover <-> Lyrics
-                // never drags two duplicated control bars and pre-compose both pages for zero first-swipe jank.
+                // never drags two duplicated control bars and pre-compose both pages once transition settles.
                 val horizontalPadding = portraitHorizontalPadding
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     HorizontalPager(
                         state = pager,
-                        beyondViewportPageCount = 1,
+                        beyondViewportPageCount = beyondPageCount,
                         modifier = Modifier.weight(1f).fillMaxWidth().testTag("player-pages"),
                     ) { page ->
-                        val artworkModifier = if (pager.settledPage == page) sharedArtwork?.invoke(track) ?: Modifier else Modifier
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                             val availableHeight = maxHeight
                             if (page == 1) {
                                 Column(Modifier.widthIn(max = NativePlayerPortraitContentMaxWidth).fillMaxSize().align(Alignment.Center).padding(top = 12.dp)) {
                                     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Artwork(playerCoverImage(track.artwork), artworkModifier.size(48.dp).clickable { selectPage(0) }, movingCover = movingCover)
+                                        PagerSharedArtwork(
+                                            track = track,
+                                            page = page,
+                                            pager = pager,
+                                            sharedArtwork = sharedArtwork,
+                                            movingCover = movingCover,
+                                            modifier = Modifier.size(48.dp).clickable { selectPage(0) },
+                                        )
                                         Box(Modifier.weight(1f).padding(start = 14.dp)) { PlayerMetadata(track, model, compact = true) }
                                         PlayerFavorite(track, model)
                                     }
                                     Box(Modifier.weight(1f).fillMaxWidth().padding(top = 12.dp).clipToBounds()) {
-                                        LyricList(lyrics, clock, preferences.lyrics,
-                                            { model.command("player_seek", JSONObject().put("positionMs", it)) },
-                                            Modifier.fillMaxSize(), baseSize = 30f, fadeEdges = true,
-                                            playing = player.playing && player.phase == "playing",
-                                            active = lyricsActive)
+                                        PlayerLyricViewport(
+                                            player = player,
+                                            model = model,
+                                            lyrics = lyrics,
+                                            settings = preferences.lyrics,
+                                            seekTo = seekTo,
+                                            lyricsActiveState = lyricsActiveState,
+                                            useAmllSynced = useAmllSynced,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
                                     }
                                 }
                             } else {
                                 Column(Modifier.widthIn(max = 480.dp).fillMaxSize().align(Alignment.Center).padding(horizontal = horizontalPadding)) {
-                                    PlayerCover(track, Modifier.weight(1f).fillMaxWidth(), artworkModifier, movingCover) { selectPage(1) }
+                                    PlayerCover(track, pager, page, sharedArtwork, movingCover, transitionRunning, Modifier.weight(1f).fillMaxWidth()) { selectPage(1) }
                                     Column(Modifier.heightIn(max = availableHeight * 0.38f).verticalScroll(rememberScrollState()).testTag("player-main-controls")) {
                                         PlayerSongInfo(track, player, model)
-                                        PlayerLyricTeaser(lyrics, clock, preferences.lyrics) { selectPage(1) }
+                                        PlayerLyricTeaserHost(player, model, lyrics, preferences.lyrics, lyricsActiveState, useAmllSynced) { selectPage(1) }
                                     }
                                 }
                             }
@@ -182,10 +217,80 @@ internal fun NowPlaying(
 }
 
 @Composable
+private fun PagerSharedArtwork(
+    track: Track,
+    page: Int,
+    pager: PagerState,
+    sharedArtwork: (@Composable (Track) -> Modifier)?,
+    movingCover: coil3.Image?,
+    modifier: Modifier,
+) {
+    // Isolate pager.settledPage reads inside this small leaf composable so settling a Cover <-> Lyrics
+    // swipe never recomposes the surrounding HorizontalPager page or AMLLPlayer.
+    val isOwner by remember(pager, page) { derivedStateOf { pager.settledPage == page } }
+    val artworkModifier = if (isOwner) sharedArtwork?.invoke(track) ?: Modifier else Modifier
+    Artwork(playerCoverImage(track.artwork), artworkModifier.then(modifier), movingCover = movingCover)
+}
+
+@Composable
+private fun PlayerLyricViewport(
+    player: PlayerState,
+    model: NativeViewModel,
+    lyrics: Lyrics,
+    settings: NativeLyricPreferences,
+    seekTo: (Long) -> Unit,
+    lyricsActiveState: State<Boolean>,
+    useAmllSynced: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lyricsActive = lyricsActiveState.value
+    val fallbackClock = rememberLyricClock(
+        player = player,
+        livePlayer = model.player,
+        highFrequency = lyricsActive && !useAmllSynced,
+        enabled = lyricsActive && !useAmllSynced,
+    )
+    LyricList(
+        lyrics = lyrics,
+        clock = fallbackClock,
+        settings = settings,
+        seek = seekTo,
+        modifier = modifier,
+        baseSize = 30f,
+        fadeEdges = true,
+        playing = player.playing && player.phase == "playing",
+        active = lyricsActive,
+        livePlayer = model.player,
+    )
+}
+
+@Composable
+private fun PlayerLyricTeaserHost(
+    player: PlayerState,
+    model: NativeViewModel,
+    lyrics: Lyrics,
+    settings: NativeLyricPreferences,
+    lyricsActiveState: State<Boolean>,
+    useAmllSynced: Boolean,
+    showLyrics: () -> Unit,
+) {
+    val teaserEnabled = !lyricsActiveState.value || !useAmllSynced
+    val clock = rememberLyricClock(
+        player = player,
+        livePlayer = model.player,
+        highFrequency = false,
+        enabled = teaserEnabled,
+    )
+    PlayerLyricTeaser(lyrics, clock, settings, showLyrics)
+}
+
+@Composable
 private fun PlayerTabs(pager: PagerState, presetLayout: Boolean, selectPage: (Int) -> Unit, modifier: Modifier) {
     Layout(modifier = modifier.selectableGroup(), content = {
         listOf("cover" to R.string.native_player_cover, "lyrics" to R.string.native_player_lyrics).forEachIndexed { index, (value, label) ->
-            val selected = if (presetLayout) index == 1 else pager.targetPage == index
+            val selected by remember(pager, presetLayout, index) {
+                derivedStateOf { if (presetLayout) index == 1 else pager.targetPage == index }
+            }
             Column(Modifier.selectable(selected, role = Role.Tab, onClick = { selectPage(index) })
                 .testTag("player-tab-$value").padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.height(46.dp).widthIn(min = 16.dp), contentAlignment = Alignment.Center) {
@@ -229,14 +334,31 @@ internal fun PlayerBackdrop(settings: NativeAppearancePreferences, artwork: Stri
 }
 
 @Composable
-private fun PlayerCover(track: Track, modifier: Modifier, artworkModifier: Modifier, movingCover: coil3.Image?, showLyrics: () -> Unit) {
+private fun PlayerCover(
+    track: Track,
+    pager: PagerState,
+    page: Int,
+    sharedArtwork: (@Composable (Track) -> Modifier)?,
+    movingCover: coil3.Image?,
+    transitionRunning: Boolean,
+    modifier: Modifier,
+    showLyrics: () -> Unit,
+) {
     val label = stringResource(R.string.native_player_show_lyrics)
+    val isOwner by remember(pager, page) { derivedStateOf { pager.settledPage == page } }
+    val artworkModifier = if (isOwner) sharedArtwork?.invoke(track) ?: Modifier else Modifier
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val side = minOf(maxWidth, (maxHeight - 40.dp).coerceAtLeast(0.dp), 380.dp)
         val coverShape = MaterialTheme.shapes.largeIncreased
-        Artwork(playerCoverImage(track.artwork), artworkModifier.size(side).shadow(18.dp, coverShape)
-            .clip(coverShape).clickable(onClickLabel = label, onClick = showLyrics)
-            .semantics { contentDescription = label }.testTag("player-cover"), movingCover = movingCover)
+        // Avoid re-rasterizing a heavy 18dp shadow kernel on every frame of the shared-element resize.
+        val shadowMod = if (transitionRunning) Modifier else Modifier.shadow(10.dp, coverShape)
+        Artwork(
+            playerCoverImage(track.artwork),
+            artworkModifier.size(side).then(shadowMod)
+                .clip(coverShape).clickable(onClickLabel = label, onClick = showLyrics)
+                .semantics { contentDescription = label }.testTag("player-cover"),
+            movingCover = movingCover,
+        )
     }
 }
 

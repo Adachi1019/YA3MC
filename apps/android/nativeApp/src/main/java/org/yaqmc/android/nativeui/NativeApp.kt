@@ -62,6 +62,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.asPainter
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
+import coil3.request.transformations
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.yaqmc.android.AndroidStartupDiagnostics
@@ -105,6 +106,9 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
         model.account.map { it.authenticated }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = model.account.value.authenticated)
     val artwork by remember(model) { model.player.map { it.current?.artwork }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = null)
+    val playerActivelyPlaying by remember(model) {
+        model.player.map { it.playing && it.phase == "playing" }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = model.player.value.playing && model.player.value.phase == "playing")
     var shareTrack by remember { mutableStateOf<Track?>(null) }
     val playerPager = rememberPagerState { 2 }
     val pageStates = rememberSaveableStateHolder()
@@ -116,6 +120,31 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
     val dark = preferences.isDark(systemDark)
     val view = LocalView.current
     val routeTransition = updateTransition(pageRoute, label = "listening-panels")
+    // Unified adaptive refresh rate controller (60/90/120/144/145/165/240 Hz+ & LTPO):
+    // boosts to the display's real max refresh rate during active lyric playback, page transitions,
+    // and pager swipes/flings, then releases cleanly to system idle after a brief settle grace window.
+    AdaptiveRefreshRateEffect(
+        highMotionActive = {
+            val onPlayer = pageRoute.kind == "player"
+            val lyricsAnimating = onPlayer && playerActivelyPlaying &&
+                (playerPresetLayout || playerPager.currentPage == 1 || playerPager.targetPage == 1)
+            lyricsAnimating || routeTransition.isRunning || playerPager.isScrollInProgress
+        },
+    )
+    // Pre-warm the tiny blurred player backdrop in Coil's memory cache when artwork changes so
+    // tapping MiniPlayer -> NowPlaying hits RAM synchronously on frame 0 with zero decode hitch.
+    LaunchedEffect(context, artwork, preferences.appearance.background) {
+        val src = artwork?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        if (preferences.appearance.background in setOf("default", "artwork")) {
+            val req = ImageRequest.Builder(context)
+                .data(src)
+                .size(128, 128)
+                .memoryCacheKey("backdrop-blur:$src")
+                .transformations(NativeLegacyBackdropBlur())
+                .build()
+            SingletonImageLoader.get(context).enqueue(req)
+        }
+    }
     val fromDepth = routeTransition.currentState.panelDepth
     val toDepth = pageRoute.panelDepth
     val coverSource = artwork
@@ -325,7 +354,16 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
                                 "appearance-settings" -> NativeAppearanceSettings(preferences.appearance, dark, model::setAppearance,
                                     { model.setAppearance(NativeAppearancePreferences()); model.setTheme("system") }, model::notify,
                                     preferences.theme, model::setTheme)
-                                "player" -> NowPlaying(model, openShare, playerPager, playerPresetLayout, { playerPresetLayout = it }, sharedArtwork, movingCover)
+                                "player" -> NowPlaying(
+                                    model = model,
+                                    share = openShare,
+                                    pager = playerPager,
+                                    presetLayout = playerPresetLayout,
+                                    selectPresetLayout = { playerPresetLayout = it },
+                                    sharedArtwork = sharedArtwork,
+                                    movingCover = movingCover,
+                                    transitionRunning = routeTransition.isRunning,
+                                )
                                 "mv" -> MvPage(model)
                                 else -> Catalog(model, destination, openShare, reportDrawn,
                                     homeArtworkViewport = homeArtworkViewport?.takeIf { destination == pageRoute })

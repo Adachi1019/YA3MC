@@ -229,6 +229,19 @@ internal class KugouSessionStore(private val storage: KugouStorage) {
         return hex.chunked(2).joinToString(":")
     }
 
+    fun getGradeSyncedDsec(userid: String): Long {
+        if (userid.isBlank()) return 0L
+        return storage.getString("$KEY_GRADE_DSEC_PREFIX$userid")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+    }
+
+    fun setGradeSyncedDsec(userid: String, dsec: Long) {
+        if (userid.isBlank() || dsec <= 0L) return
+        val prev = getGradeSyncedDsec(userid)
+        if (dsec > prev) {
+            storage.putString("$KEY_GRADE_DSEC_PREFIX$userid", dsec.toString())
+        }
+    }
+
     companion object {
         private const val KEY_TOKEN = "kugou_token"
         private const val KEY_USERID = "kugou_userid"
@@ -244,6 +257,7 @@ internal class KugouSessionStore(private val storage: KugouStorage) {
         private const val KEY_SIGNED_DAYS_PREFIX = "kugou_signed_days_"
         private const val KEY_LAST_SIGN_DAY_PREFIX = "kugou_last_sign_day_"
         private const val KEY_LISTEN_DONE_DAY_PREFIX = "kugou_listen_done_day_"
+        private const val KEY_GRADE_DSEC_PREFIX = "kugou_grade_dsec_"
         private const val KEY_NICKNAME = "kugou_nickname"
         private const val KEY_AVATAR = "kugou_avatar"
         private const val KEY_FAV_LIST_ID = "kugou_fav_list_id"

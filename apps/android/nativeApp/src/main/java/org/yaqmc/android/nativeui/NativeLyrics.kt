@@ -16,9 +16,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -126,6 +128,7 @@ internal fun rememberLyricClock(
     player: PlayerState,
     livePlayer: StateFlow<PlayerState>? = null,
     highFrequency: Boolean = true,
+    enabled: Boolean = true,
 ): State<Long> {
     val result = remember { mutableLongStateOf(livePlayer?.value?.position ?: player.position) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -133,10 +136,11 @@ internal fun rememberLyricClock(
     // Only restart on track/transport/visibility changes. Core samples arrive every second;
     // reading livePlayer directly inside the frame callback avoids recomposing the entire
     // NowPlaying screen on every progress tick.
-    LaunchedEffect(player.currentEntry?.id, player.current?.key, player.playing, player.phase, highFrequency, lifecycle) {
-        val running = player.playing && player.phase == "playing"
+    LaunchedEffect(player.currentEntry?.id, player.current?.key, player.playing, player.phase, highFrequency, enabled, lifecycle) {
+        val running = enabled && player.playing && player.phase == "playing"
         fun currentSample(): PlayerState = livePlayer?.value ?: latest.value
         result.longValue = currentSample().position
+        if (!enabled) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (!running) {
                 // Paused: follow seeks directly, without a frame loop.
@@ -147,10 +151,9 @@ internal fun rememberLyricClock(
                 }
                 return@repeatOnLifecycle
             }
-            val startedNanos = System.nanoTime()
-            val startedWall = System.currentTimeMillis()
-            val initial = currentSample()
-            val clock = LyricClock().apply { reset(initial.position, startedNanos) }
+            var startedNanos = Long.MIN_VALUE
+            var startedWall = 0L
+            val clock = LyricClock()
             var lastSampledAt = Long.MIN_VALUE
             var lastSamplePosition = Long.MIN_VALUE
             fun stepAt(frameNanos: Long) {
@@ -158,7 +161,18 @@ internal fun rememberLyricClock(
                 // Core samples are wall-clock stamped when read; feed each one exactly once and
                 // let the clock decide whether it is noise, drift or a seek. Between samples
                 // the vsync timestamp alone advances the position at a constant rate.
-                if (current.sampledAt != lastSampledAt || current.position != lastSamplePosition) {
+                if (startedNanos == Long.MIN_VALUE) {
+                    startedNanos = frameNanos
+                    startedWall = System.currentTimeMillis()
+                    val initialAgeMs = if (current.sampledAt > 0L) {
+                        (startedWall - current.sampledAt).coerceIn(0L, 2_000L)
+                    } else {
+                        0L
+                    }
+                    clock.reset(current.position + initialAgeMs, frameNanos)
+                    lastSampledAt = current.sampledAt
+                    lastSamplePosition = current.position
+                } else if (current.sampledAt != lastSampledAt || current.position != lastSamplePosition) {
                     lastSampledAt = current.sampledAt
                     lastSamplePosition = current.position
                     val frameWall = startedWall + (frameNanos - startedNanos) / 1_000_000L
@@ -182,8 +196,8 @@ internal fun rememberLyricClock(
                 }
                 return@repeatOnLifecycle
             }
-            // Vsync-aligned clock for smooth 60/120 Hz lyric scrolling & spring transitions.
-            // Still parks completely when paused, offscreen, or backgrounded.
+            // Vsync-aligned clock adapting automatically to any display refresh rate
+            // (60/90/120/144/145/165/240 Hz+ and LTPO variable refresh). Parks when paused/offscreen.
             while (isActive) {
                 withFrameNanos { frameNanos -> stepAt(frameNanos) }
             }
@@ -197,11 +211,12 @@ internal fun LyricList(
     lyrics: Lyrics, clock: State<Long>, settings: NativeLyricPreferences,
     seek: (Long) -> Unit, modifier: Modifier = Modifier, baseSize: Float? = null, fadeEdges: Boolean = false,
     playing: Boolean = true, active: Boolean = true,
+    livePlayer: StateFlow<PlayerState>? = null,
 ) = key(lyrics.songId) {
     if (lyrics.synchronized && lyrics.lines.any { it.start != null }) {
-        AmllLyricList(lyrics, clock, playing, settings, seek, modifier, baseSize, fadeEdges, active = active)
+        AmllLyricList(lyrics, clock, playing, settings, seek, modifier, baseSize, fadeEdges, active = active, livePlayer = livePlayer)
     } else {
-        LegacyLyricList(lyrics, clock, settings, seek, modifier, baseSize, fadeEdges)
+        LegacyLyricList(lyrics, clock, settings, seek, modifier, baseSize, fadeEdges, playing = playing, active = active)
     }
 }
 
@@ -209,11 +224,12 @@ internal fun LyricList(
 private fun LegacyLyricList(
     lyrics: Lyrics, clock: State<Long>, settings: NativeLyricPreferences,
     seek: (Long) -> Unit, modifier: Modifier = Modifier, baseSize: Float? = null, fadeEdges: Boolean = false,
+    playing: Boolean = true, active: Boolean = true,
 ) {
     val list = rememberLazyListState()
     val dragged by list.interactionSource.collectIsDraggedAsState()
     var following by remember { mutableStateOf(true) }
-    val active by remember(lyrics, settings.timingOffsetMs) { derivedStateOf { lyrics.activeIndex(clock.value, settings.timingOffsetMs) } }
+    val activeLine by remember(lyrics, settings.timingOffsetMs) { derivedStateOf { lyrics.activeIndex(clock.value, settings.timingOffsetMs) } }
     LaunchedEffect(dragged) {
         if (dragged) following = false
         else if (!following) { snapshotFlow { list.isScrollInProgress }.first { !it }; delay(4000); following = true }
@@ -222,31 +238,62 @@ private fun LegacyLyricList(
     BoxWithConstraints(modifier.fillMaxHeight().testTag("lyrics-viewport")) {
         val anchor = with(LocalDensity.current) { (maxHeight * 0.35f).roundToPx() }
         // Song-keyed list state starts at zero; keep a single coroutine responsible for scrolling.
-        LaunchedEffect(lyrics, active, following, anchor) {
-            if (following && active >= 0) {
-                if (settings.spring) list.animateScrollToItem(active, -anchor)
-                else list.scrollToItem(active, -anchor)
+        LaunchedEffect(lyrics, activeLine, following, anchor) {
+            if (following && activeLine >= 0) {
+                if (settings.spring) list.animateScrollToItem(activeLine, -anchor)
+                else list.scrollToItem(activeLine, -anchor)
             }
         }
         val size = (baseSize ?: (maxHeight.value * 0.085f).coerceIn(22f, 48f)) * settings.fontScale
-        val edgeFade = if (fadeEdges) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.06f to Color.Black,
-                    0.94f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-            } else Modifier
+        val edgeFade = remember(fadeEdges) {
+            if (fadeEdges) {
+                Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val edgeHeight = this.size.height * 0.06f
+                        val topBrush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to Color.Black,
+                            startY = 0f,
+                            endY = edgeHeight,
+                        )
+                        val bottomBrush = Brush.verticalGradient(
+                            0f to Color.Black,
+                            1f to Color.Transparent,
+                            startY = this.size.height - edgeHeight,
+                            endY = this.size.height,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = topBrush,
+                                size = Size(this.size.width, edgeHeight),
+                                blendMode = BlendMode.DstIn,
+                            )
+                            drawRect(
+                                brush = bottomBrush,
+                                topLeft = Offset(0f, this.size.height - edgeHeight),
+                                size = Size(this.size.width, edgeHeight),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
+            } else {
+                Modifier
+            }
+        }
         LazyColumn(Modifier.fillMaxSize().then(edgeFade), state = list,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = maxHeight * 0.6f),
             verticalArrangement = Arrangement.spacedBy((size * 0.55f).dp)) {
             if (lyrics.lines.isEmpty()) item { Text(stringResource(R.string.native_no_lyrics), style = MaterialTheme.typography.titleLarge) }
             itemsIndexed(lyrics.lines, key = { index, _ -> index }) { index, line ->
-                val selected = index == active
+                val selected = index == activeLine
                 val passed by remember(lyrics, index, following, settings.timingOffsetMs) { derivedStateOf {
                     following && lyrics.synchronized && line.start != null && lyrics.end(index) <= lyrics.time(clock.value, settings.timingOffsetMs)
                 } }
                 val focus by animateFloatAsState(if (selected) 1f else 0f,
                     animationSpec = if (settings.spring) spring(stiffness = 220f, dampingRatio = 0.8f) else tween(180), label = "lyric-focus")
-                val blur = if (settings.blur && active >= 0 && !selected && following) (abs(index - active).coerceAtMost(3) * 0.7f).dp else 0.dp
+                val blur = if (settings.blur && activeLine >= 0 && !selected && following) (abs(index - activeLine).coerceAtMost(3) * 0.7f).dp else 0.dp
                 // Pre-Android 12 Compose blur is a no-op. Blur the text ink with an
                 // unshifted text shadow while keeping the original text semantics and wrapping.
                 val legacyBlur = if (Build.VERSION.SDK_INT < 31) with(LocalDensity.current) {

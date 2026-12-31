@@ -3,6 +3,7 @@ package org.yaqmc.android.nativeui
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -37,6 +38,9 @@ class NativeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.frameRateBoostOnTouchEnabled = true
+        }
         val app = application as? YaqmcApplication
         if (app?.startupDiagnostics?.coreFailure != null) {
             startupFailed = true

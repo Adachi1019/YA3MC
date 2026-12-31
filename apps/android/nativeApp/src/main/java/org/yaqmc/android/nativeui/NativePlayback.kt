@@ -557,7 +557,7 @@ internal fun Queue(model: NativeViewModel, share: (Track) -> Unit, modifier: Mod
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            items(earlierEntries, key = { it.id }) { entry ->
+            items(earlierEntries, key = { it.id }, contentType = { "queue-row" }) { entry ->
                 QueueRow(entry, model, share, false)
             }
         }
@@ -574,7 +574,7 @@ internal fun Queue(model: NativeViewModel, share: (Track) -> Unit, modifier: Mod
             if (busy) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             if (player.upcoming.isEmpty()) Text(stringResource(R.string.native_queue_empty), Modifier.padding(vertical = 16.dp))
         }
-        items(player.upcoming, key = { it.id }) { entry ->
+        items(player.upcoming, key = { it.id }, contentType = { "queue-upcoming-row" }) { entry ->
             val dragging = draggedId == entry.id
             Row(Modifier.fillMaxWidth().zIndex(if (dragging) 1f else 0f).graphicsLayer {
                 val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.id }
@@ -647,7 +647,13 @@ internal fun PresetNowPlaying(model: NativeViewModel, share: (Track) -> Unit) {
     val preferences by model.preferences.collectAsStateWithLifecycle()
     val preset = preferences.lyricPresets.current()
     val available = track?.providerId in nativeSupportedProviders
-    val lyricClock = rememberLyricClock(player, livePlayer = model.player)
+    val useAmllSynced = lyrics.synchronized && lyrics.lines.any { it.start != null }
+    val lyricClock = rememberLyricClock(
+        player = player,
+        livePlayer = model.player,
+        highFrequency = !useAmllSynced,
+        enabled = !useAmllSynced,
+    )
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     if (track == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.native_select_song)) }; return }
     val controls: @Composable () -> Unit = {
@@ -676,9 +682,9 @@ internal fun PresetNowPlaying(model: NativeViewModel, share: (Track) -> Unit) {
                                 model.openTrack(track)
                             }, style = MaterialTheme.typography.titleLarge, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
-                        if (available)
+                        if (available && track.providerId != "kugou")
                             EntityLinks(track.artistLinks + listOfNotNull(track.albumLink), model, compact = true)
-                        else Text(stringResource(R.string.native_unsupported_provider))
+                        else if (!available) Text(stringResource(R.string.native_unsupported_provider))
                     }
                     NativeLyricHeaderLayer.Lyrics, NativeLyricHeaderLayer.Transport -> Unit
                 }
@@ -742,10 +748,11 @@ internal fun PresetNowPlaying(model: NativeViewModel, share: (Track) -> Unit) {
         }
         }
     }
-    val lyricSeek: (Long) -> Unit = { model.command("player_seek", JSONObject().put("positionMs", it)) }
+    val lyricSeek: (Long) -> Unit = remember(model) { { model.command("player_seek", JSONObject().put("positionMs", it)) } }
     NativeLyricLayout(preset, wide, Modifier.testTag("player-layout-${preset.layout}"), controls) { modifier ->
         LyricList(lyrics, lyricClock, preferences.lyrics, lyricSeek, modifier,
-            playing = player.playing && player.phase == "playing")
+            playing = player.playing && player.phase == "playing",
+            livePlayer = model.player)
     }
 }
 

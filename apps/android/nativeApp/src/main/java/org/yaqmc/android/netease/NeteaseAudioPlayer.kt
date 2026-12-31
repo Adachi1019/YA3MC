@@ -405,12 +405,14 @@ internal class NeteaseAudioPlayer(
                         val requestedQuality = nextSelection?.requestedQuality ?: client.preferredQuality
                         persistPlaybackState(0L)
                         startStatsSession(entry.track, requestedQuality)
+                        val albumId = entry.track.optJSONObject("album")?.optString("id").orEmpty()
+                            .takeIf { it.isNotBlank() && it != "0" }
                         scrobbler.onTrackStart(
                             sessionToken = "${entry.id}:${++loadEpoch}",
                             songId = songId,
                             durationMs = d,
-                            sourceId = songId,
-                            source = "list",
+                            sourceId = albumId ?: songId,
+                            source = if (albumId != null) "album" else "list",
                         )
                         val nowPlaying = player.isPlaying
                         isPlaying = nowPlaying
@@ -420,7 +422,10 @@ internal class NeteaseAudioPlayer(
                         logDebug("gapless auto-transition songId=$songId q=${nextSelection?.resolvedQuality.orEmpty()}")
                         if (nowPlaying) {
                             schedulePreResolveIfNeeded()
-                            if (!CoreManager.isForeground) {
+                            if (CoreManager.isForeground) {
+                                mainHandler.removeCallbacks(progressTick)
+                                mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
+                            } else {
                                 mainHandler.removeCallbacks(bgCalibrationTick)
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
@@ -479,7 +484,7 @@ internal class NeteaseAudioPlayer(
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
                             if (CoreManager.isForeground) {
-                                mainHandler.post(progressTick)
+                                mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
@@ -765,7 +770,13 @@ internal class NeteaseAudioPlayer(
         runOnMainSync {
             exoPlayer?.seekTo(target)
             recordPositionMs(target)
-            if (isPlaying) schedulePreResolveIfNeeded()
+            if (isPlaying) {
+                schedulePreResolveIfNeeded()
+                if (CoreManager.isForeground) {
+                    mainHandler.removeCallbacks(progressTick)
+                    mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
+                }
+            }
             emitSnapshot()
         }
         return snapshot()
@@ -1247,14 +1258,18 @@ internal class NeteaseAudioPlayer(
         emitSnapshot()
 
         val requestedQuality = overrideQuality ?: client.preferredQuality
-        if (!isRetry) startStatsSession(entry.track, requestedQuality)
-        scrobbler.onTrackStart(
-            sessionToken = "${entry.id}:$epoch",
-            songId = songId,
-            durationMs = trackDuration,
-            sourceId = songId,
-            source = "list",
-        )
+        if (!isRetry) {
+            startStatsSession(entry.track, requestedQuality)
+            val albumId = entry.track.optJSONObject("album")?.optString("id").orEmpty()
+                .takeIf { it.isNotBlank() && it != "0" }
+            scrobbler.onTrackStart(
+                sessionToken = "${entry.id}:$epoch",
+                songId = songId,
+                durationMs = trackDuration,
+                sourceId = albumId ?: songId,
+                source = if (albumId != null) "album" else "list",
+            )
+        }
 
         val offlineEntry = downloads.entry(songId)
         val offlineFile = offlineEntry?.let { downloads.localFile(songId) }
@@ -1510,5 +1525,6 @@ internal class NeteaseAudioPlayer(
         const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
         const val BG_INITIAL_CALIBRATION_DELAY_MS = 1_500L
         const val BG_CALIBRATION_INTERVAL_MS = 20_000L
+        const val FIRST_BEAT_CALIBRATION_MS = 250L
     }
 }

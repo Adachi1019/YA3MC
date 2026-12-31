@@ -38,12 +38,52 @@ internal data class Lyrics(
             lines[index].start?.let { next = it }
         }
     }
+    private val nonOverlappingMonotonic: Boolean = run {
+        var prevStart = Long.MIN_VALUE
+        var prevEnd = Long.MIN_VALUE
+        var ok = true
+        for (i in lines.indices) {
+            val s = lines[i].start
+            if (s == null || s < prevStart || prevEnd > s) {
+                ok = false
+                break
+            }
+            prevStart = s
+            prevEnd = ends[i]
+        }
+        ok
+    }
+
     // The document offset delays lyrics; the user's positive adjustment advances them.
     fun time(position: Long, adjustment: Long = 0): Long = position + adjustment - offset
     fun end(index: Int): Long = ends[index]
     fun activeIndex(position: Long, adjustment: Long = 0): Int {
-        if (!synchronized) return -1
+        if (!synchronized || lines.isEmpty()) return -1
         val time = time(position, adjustment)
+        if (nonOverlappingMonotonic) {
+            // O(log N) upper-bound binary search for the last line with start <= time.
+            var lo = 0
+            var hi = lines.lastIndex
+            var candidate = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val s = lines[mid].start ?: break
+                if (s <= time) {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if (candidate >= 0 && time < end(candidate)) {
+                var first = candidate
+                while (first > 0 && lines[first - 1].start == lines[candidate].start && time < end(first - 1)) {
+                    first--
+                }
+                return first
+            }
+            return -1
+        }
         return lines.indices.firstOrNull { index -> lines[index].start?.let { time >= it && time < end(index) } == true } ?: -1
     }
     fun seekPosition(index: Int, adjustment: Long = 0): Long? = if (!synchronized) null

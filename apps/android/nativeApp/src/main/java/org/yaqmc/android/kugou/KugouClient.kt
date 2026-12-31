@@ -1008,6 +1008,116 @@ internal class KugouClient(
     fun reportCsccEnd(mixsongid: Long, durationMs: Long, completed: Boolean): Boolean =
         csccReporter.reportEnd(mixsongid, durationMs, completed)
 
+    private val gradeLock = Any()
+    private var gradeConsecutiveFailures = 0
+
+    /**
+     * Queries or reports cumulative KuGou listening duration & user grade via
+     * `POST http://userinfo.user.kugou.com/v2/get_grade_info` (v2/lite protocol matching
+     * `md3Music/kugou_api_server/rust/src/modules/user.rs` & `listening_grade_service.dart`).
+     */
+    fun syncGradeBaseline(): Long = synchronized(gradeLock) {
+        val tokens = session.getTokens()
+        if (!tokens.isLoggedIn) return@synchronized 0L
+        val resp = callGradeInfo(dSec = null, diffSec = null) ?: return@synchronized 0L
+        val data = resp.optJSONObject("data") ?: resp
+        val serverDsec = data.optLong("d_sec", data.optLong("duration", 0L)).coerceAtLeast(0L)
+        if (serverDsec > 0L) {
+            session.setGradeSyncedDsec(tokens.userid, serverDsec)
+        }
+        maxOf(serverDsec, session.getGradeSyncedDsec(tokens.userid))
+    }
+
+    fun reportGradeDuration(diffSec: Long): Boolean = synchronized(gradeLock) {
+        val tokens = session.getTokens()
+        if (!tokens.isLoggedIn || diffSec <= 0L) return@synchronized false
+        val clampedDiff = diffSec.coerceIn(1L, 3_600L)
+        var synced = session.getGradeSyncedDsec(tokens.userid)
+        if (synced == 0L) {
+            synced = syncGradeBaseline()
+        }
+        val nextDsec = synced + clampedDiff
+        val resp = callGradeInfo(dSec = nextDsec, diffSec = clampedDiff)
+        val status = resp?.optInt("status", 0) ?: 0
+        val errcode = resp?.optInt("errcode", resp.optInt("error_code", -1)) ?: -1
+        val ok = status == 1 || (status != 0 && errcode == 0)
+        if (ok) {
+            gradeConsecutiveFailures = 0
+            val serverDsec = resp?.optJSONObject("data")?.optLong("d_sec", 0L) ?: 0L
+            session.setGradeSyncedDsec(tokens.userid, maxOf(nextDsec, serverDsec))
+        } else {
+            gradeConsecutiveFailures++
+            if (gradeConsecutiveFailures >= 3) {
+                gradeConsecutiveFailures = 0
+                runCatching { syncGradeBaseline() }
+            }
+        }
+        android.util.Log.i(
+            "KugouScrobbler",
+            "grade_info diff=${clampedDiff}s d_sec=$nextDsec ok=$ok status=$status err=$errcode",
+        )
+        ok
+    }
+
+    private fun callGradeInfo(dSec: Long?, diffSec: Long?): JSONObject? {
+        val tokens = session.getTokens()
+        val uidLong = tokens.userid.toLongOrNull() ?: return null
+        val dev = session.getDevice()
+        val clientTime = System.currentTimeMillis() / 1000L
+        val isReport = dSec != null && diffSec != null
+        val pPlain = if (isReport) {
+            val md5 = KugouCrypto.md5Hex("${dSec}${diffSec}00")
+            JSONObject().put("token", tokens.token).put("md5", md5).toString()
+        } else {
+            JSONObject().put("clienttime", clientTime).put("userid", uidLong).toString()
+        }
+        val pEnc = KugouCrypto.rsaRawEncryptHex(pPlain, useLiteKey = true).uppercase(Locale.ROOT)
+        val key = KugouCrypto.signParamsKey(clientTime.toString(), KugouCrypto.APP_ID, KugouCrypto.CLIENT_VER)
+        val bodyObj = JSONObject()
+            .put("mid", dev.mid)
+            .put("type", 1)
+            .put("uuid", dev.uuid.ifBlank { "-" })
+            .put("userid", uidLong)
+        if (isReport) {
+            bodyObj
+                .put("d_sec", dSec)
+                .put("diff_sec", diffSec)
+                .put("y_type", 0)
+                .put("m_type", 0)
+        }
+        bodyObj
+            .put("p", pEnc)
+            .put("appid", KugouCrypto.APP_ID)
+            .put("clientver", KugouCrypto.CLIENT_VER)
+            .put("clienttime", clientTime)
+            .put("key", key)
+        val thash = String.format(Locale.ROOT, "%07x", clientTime and 0x0FFF_FFFFL)
+        return runCatching {
+            val dfidEnc = URLEncoder.encode(dev.dfid.ifBlank { "-" }, "UTF-8")
+            val req = Request.Builder()
+                .url("http://userinfo.user.kugou.com/v2/get_grade_info?dfid=$dfidEnc")
+                .header("User-Agent", "Android15-1070-${KugouCrypto.CLIENT_VER}-201-0-get_user_grade_info-wifi")
+                .header("KG-THash", thash)
+                .header("KG-Rec", "1")
+                .header("KG-RC", "1")
+                .header("Cookie", session.cookieHeader())
+                .post(bodyObj.toString().toByteArray(Charsets.UTF_8).toRequestBody("text/plain; charset=ISO-8859-1".toMediaTypeOrNull()))
+                .build()
+            gradeHttpClient.newCall(req).execute().use { resp ->
+                KugouCrypto.parseJsonOrEmpty(resp.body?.string().orEmpty())
+            }
+        }.onFailure { err ->
+            android.util.Log.w("KugouScrobbler", "grade_info error report=$isReport: ${err.message}")
+        }.getOrNull()
+    }
+
+    private val gradeHttpClient: OkHttpClient by lazy {
+        sharedHttpClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
     fun reportYouthListenSong(mixsongid: Long): Boolean {
         val tokens = session.getTokens()
         if (!tokens.isLoggedIn || mixsongid <= 0L) return false

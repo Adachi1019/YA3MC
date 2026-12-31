@@ -387,8 +387,10 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
             value.optInt("currentIndex", -1)
         }
         val currentTrackJson = rawQueueArr?.optJSONObject(fastCurrentIndex)?.toString().orEmpty()
+        val queueUnchanged: Boolean
         if ((engine == "netease" || engine == "kugou") && qVer >= 0L && !switchedEngine && qVer == lastNeteaseQueueVersion && lastQueue.isNotEmpty()) {
             // Queue unchanged on pure position tick: skip re-serializing/parsing the entire queue JSON.
+            queueUnchanged = true
         } else if (
             fastEntryIds != null &&
             fastEntryIds == lastQueueEntryIds &&
@@ -396,7 +398,9 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
             currentTrackJson == lastCurrentTrackJson
         ) {
             // Authoritative queueEntries and active track metadata unchanged: avoid 100KB+ JSONArray.toString().
+            queueUnchanged = true
         } else {
+            queueUnchanged = false
             val rawQueue = rawQueueArr?.toString().orEmpty()
             if (switchedEngine || rawQueue != lastQueueJson) {
                 lastQueue = NativeModels.tracks(rawQueueArr)
@@ -405,6 +409,56 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
             lastQueueEntryIds = fastEntryIds ?: emptyList()
             lastCurrentTrackJson = currentTrackJson
             if (engine == "netease" || engine == "kugou") lastNeteaseQueueVersion = qVer
+        }
+        // Zero-allocation fast path for pure playback progress ticks: reuse previous queue/entry lists
+        // so downstream distinctUntilChanged() checks finish in O(1) reference equality.
+        if (queueUnchanged && !switchedEngine && previous.queue === lastQueue) {
+            val playing = value.optBoolean("isPlaying")
+            val phase = value.text("playbackState", "idle")
+            val repeat = value.text("repeat", "off")
+            val order = value.text("playbackOrder", if (value.optBoolean("shuffle")) "shuffle" else "sequential")
+            val mode = value.text("primaryPlaybackMode", if (repeat == "one") "repeat-one" else order)
+            val sel = value.optJSONObject("sourceSelection")
+            val err = value.optJSONObject("playbackError")
+            val idx = if (previous.entryIds.isNotEmpty() && currentEntryId.isNotBlank()) {
+                previous.entryIds.indexOf(currentEntryId)
+            } else if (value.isNull("currentIndex")) {
+                -1
+            } else {
+                value.optInt("currentIndex", -1)
+            }
+            val upcomingArr = value.optJSONArray("upcomingQueueEntryIds")
+            val sameUpcoming = upcomingArr == null || (
+                upcomingArr.length() == previous.upcomingIds.size &&
+                    (0 until upcomingArr.length()).all { upcomingArr.optString(it) == previous.upcomingIds[it] }
+                )
+            val sameState = sameUpcoming &&
+                idx == previous.currentIndex &&
+                playing == previous.playing &&
+                phase == previous.phase &&
+                repeat == previous.repeat &&
+                order == previous.order &&
+                mode == previous.mode &&
+                sel?.text("requestedQuality").orEmpty() == previous.selection.requested &&
+                sel?.text("resolvedQuality").orEmpty() == previous.selection.resolved &&
+                sel?.text("fallbackReason").orEmpty() == previous.selection.fallback &&
+                (sel?.optBoolean("preview") == true) == previous.selection.preview &&
+                err?.text("code").orEmpty() == previous.errorCode &&
+                err?.text("message")?.takeIf(String::isNotBlank) == previous.error &&
+                (err?.optBoolean("retryable") == true) == previous.retryable
+            if (sameState) {
+                val pos = value.optLong("positionMs").coerceAtLeast(0L)
+                val dur = (if (value.isNull("playbackDurationMs")) previous.queue.getOrNull(idx)?.duration ?: 0L
+                    else value.optLong("playbackDurationMs")).coerceAtLeast(0L)
+                val sampledAt = value.optLong("sampledAtMs")
+                _player.value = previous.copy(
+                    position = pos,
+                    duration = dur,
+                    revision = revision,
+                    sampledAt = sampledAt,
+                )
+                return
+            }
         }
         _player.value = NativePlayback.decode(value, lastQueue)
     }

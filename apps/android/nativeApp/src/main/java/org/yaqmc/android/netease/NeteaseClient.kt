@@ -1238,10 +1238,36 @@ internal class NeteaseClient(
     }
 
     /**
-     * Exact Android listening record transport from Folia-Android
-     * (`src/nativeBridge/api/android/netease/listeningRecord.js`):
-     * two-step EAPI `/api/feedback/weblog` against `https://clientlog.music.163.com`
-     * with `startplay` followed by `play`.
+     * Phase 1 (`startplay`) sent when playback actually begins so NetEase clientlog sees realistic
+     * elapsed time between `startplay` and `play` (matching official Android client & Folia-Android).
+     */
+    suspend fun reportStartPlay(
+        songId: Long,
+        sourceId: String? = null,
+    ): Boolean {
+        if (!session.hasMusicU() || songId <= 0L) return false
+        val resolvedSourceId = sourceId?.trim()?.takeIf(String::isNotEmpty) ?: songId.toString()
+        val startLog = JSONArray().put(
+            JSONObject()
+                .put("action", "startplay")
+                .put(
+                    "json",
+                    JSONObject()
+                        .put("id", songId.toString())
+                        .put("type", "song")
+                        .put("mainsite", "1")
+                        .put("mainsiteWeb", "1")
+                        .put("content", "id=$resolvedSourceId"),
+                ),
+        )
+        val startPayload = JSONObject().put("e_r", false).put("logs", startLog.toString())
+        return sendWeblogStep("startplay", startPayload)
+    }
+
+    /**
+     * Android listening record transport matching Folia-Android & NeteaseCloudMusicApi:
+     * two-phase EAPI `/api/feedback/weblog` against `https://clientlog.music.163.com`
+     * with `startplay` (skipped if already dispatched at track start) followed by `play`.
      */
     suspend fun reportListeningRecord(
         songId: Long,
@@ -1249,6 +1275,8 @@ internal class NeteaseClient(
         totalSeconds: Long?,
         sourceId: String? = null,
         source: String = "list",
+        completed: Boolean = true,
+        skipStartPlay: Boolean = false,
     ): Boolean {
         if (!session.hasMusicU()) {
             lastScrobbleStatus = "unconfirmed"
@@ -1264,22 +1292,10 @@ internal class NeteaseClient(
         val resolvedSourceId = sourceId?.trim()?.takeIf(String::isNotEmpty) ?: songId.toString()
         val resolvedSource = source.trim().ifBlank { "list" }
 
-        val startLog = JSONArray().put(
-            JSONObject()
-                .put("action", "startplay")
-                .put(
-                    "json",
-                    JSONObject()
-                        .put("id", songId.toString())
-                        .put("type", "song")
-                        .put("mainsite", "1")
-                        .put("mainsiteWeb", "1")
-                        .put("content", "id=$resolvedSourceId"),
-                ),
-        )
-        val startPayload = JSONObject().put("e_r", false).put("logs", startLog.toString())
-        val startOk = sendWeblogStep("startplay", startPayload)
-        if (!startOk) return false
+        if (!skipStartPlay) {
+            val startOk = reportStartPlay(songId, resolvedSourceId)
+            if (!startOk) return false
+        }
 
         val playLog = JSONArray().put(
             JSONObject()
@@ -1288,7 +1304,7 @@ internal class NeteaseClient(
                     "json",
                     JSONObject()
                         .put("download", 0)
-                        .put("end", "playend")
+                        .put("end", if (completed) "playend" else "ui")
                         .put("id", songId.toString())
                         .put("sourceId", resolvedSourceId)
                         .put("time", effectivePlayed)

@@ -160,4 +160,39 @@ class NativeLyricsTest {
         assertEquals("jump", normalized.wordEffect)
         assertEquals(NativeLyricPreferences(), NativeLyricPreferences(fontScale = Float.NaN, lineHeight = Float.POSITIVE_INFINITY, fadeWidth = Float.NaN).normalized())
     }
+
+    @Test fun amllLineAnticipationLeadsScrollWithoutMovingWordTimings() {
+        val lyrics = Lyrics("song", 0, listOf(
+            LyricLine(1_000, 2_500, "first line", words = listOf(LyricWord(1_000, 2_200, "first line"))),
+            LyricLine(3_000, 4_500, "second line", words = listOf(LyricWord(3_000, 4_200, "second line"))),
+            LyricLine(4_500, 6_000, "tight line", words = listOf(LyricWord(4_500, 5_800, "tight line"))),
+        ), wordSynchronized = true)
+        val raw = lyrics.amllLines(NativeLyricPreferences())
+        val springLed = anticipateAmllLineSwitches(raw, enableSpring = true, wordSynchronized = true)
+        assertEquals(820L, springLed[0].startTimeMs)
+        assertEquals(1_000L, springLed[0].words.single().startTimeMs)
+        assertEquals(2_820L, springLed[1].startTimeMs)
+        assertEquals(3_000L, springLed[1].words.single().startTimeMs)
+        assertEquals(4_320L, springLed[2].startTimeMs)
+        assertEquals(4_500L, springLed[2].words.single().startTimeMs)
+        val snapLed = anticipateAmllLineSwitches(raw, enableSpring = false, wordSynchronized = true)
+        assertEquals(2_920L, snapLed[1].startTimeMs)
+        // Line-synced LRC with back-to-back timestamps still gets the full 180 ms scroll lead.
+        val lrc = Lyrics("lrc", 0, listOf(LyricLine(1_000, null, "a"), LyricLine(3_000, null, "b")), wordSynchronized = false)
+        val lrcLed = anticipateAmllLineSwitches(lrc.amllLines(NativeLyricPreferences()), enableSpring = true, wordSynchronized = false)
+        assertEquals(820L, lrcLed[0].startTimeMs)
+        assertEquals(2_820L, lrcLed[1].startTimeMs)
+    }
+
+    @Test fun activeIndexHandlesOverlappingDuetLinesAccurately() {
+        val duet = Lyrics("duet", 0, listOf(
+            LyricLine(1_000, 5_000, "lead vocal"),
+            LyricLine(2_000, 3_000, "short ad-lib"),
+            LyricLine(6_000, 8_000, "next verse"),
+        ))
+        assertEquals(0, duet.activeIndex(1_500))
+        assertEquals(0, duet.activeIndex(3_500))
+        assertEquals(-1, duet.activeIndex(5_500))
+        assertEquals(2, duet.activeIndex(6_500))
+    }
 }

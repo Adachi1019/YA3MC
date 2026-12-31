@@ -146,12 +146,13 @@ internal class KugouCsccReporter(
                 val raw = resp.body?.string().orEmpty()
                 val obj = KugouCrypto.parseJsonOrEmpty(raw)
                 val errcode = obj.opt("errcode")?.toString().orEmpty()
-                val ok = resp.isSuccessful && (errcode.isEmpty() || errcode == "0" || errcode == "1203")
+                val benignDuplicate = errcode == "1203"
+                val ok = benignDuplicate || (resp.isSuccessful && (errcode.isEmpty() || errcode == "0"))
                 android.util.Log.i(
                     "KugouCscc",
                     "post event=$event mxid=$mixSongId dur=$durationMs http=${resp.code} err=$errcode ok=$ok",
                 )
-                if (!ok && errcode != "1203") {
+                if (!ok) {
                     synchronized(lock) { sessions.remove(cacheKey) }
                 }
                 ok

@@ -174,6 +174,9 @@ internal fun NativeBackdrop(settings: NativeAppearancePreferences, artwork: Stri
     val imageModel = remember(context, image, blurArtwork) {
         if (image != null && blurArtwork) {
             ImageRequest.Builder(context).data(image)
+                .size(128, 128)
+                .memoryCacheKey("backdrop-blur:$image")
+                .placeholderMemoryCacheKey("backdrop-blur:$image")
                 .transformations(NativeLegacyBackdropBlur()).build()
         } else image
     }

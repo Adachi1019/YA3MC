@@ -305,5 +305,15 @@ class KugouProtocolTest {
         store.setListenSongDoneDay("123456", "2026-12-29")
         assertEquals("2026-12-29", store.getListenSongDoneDay("123456"))
         assertEquals("", store.getListenSongDoneDay("999999"))
+
+        // Grade baseline d_sec must persist monotonically per user and ignore regressive values.
+        assertEquals(0L, store.getGradeSyncedDsec("123456"))
+        store.setGradeSyncedDsec("123456", 5400L)
+        assertEquals(5400L, store.getGradeSyncedDsec("123456"))
+        store.setGradeSyncedDsec("123456", 3000L)
+        assertEquals(5400L, store.getGradeSyncedDsec("123456"))
+        store.setGradeSyncedDsec("123456", 5640L)
+        assertEquals(5640L, store.getGradeSyncedDsec("123456"))
+        assertEquals(0L, store.getGradeSyncedDsec("999999"))
     }
 }

@@ -490,7 +490,10 @@ internal class KugouAudioPlayer(
                         android.util.Log.i("KugouPlayer", "gapless auto-transition idx=$currentIndex title=${entry.track.optString("title")}")
                         if (nowPlaying) {
                             schedulePreResolveIfNeeded()
-                            if (!CoreManager.isForeground) {
+                            if (CoreManager.isForeground) {
+                                mainHandler.removeCallbacks(progressTick)
+                                mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
+                            } else {
                                 mainHandler.removeCallbacks(bgCalibrationTick)
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
@@ -552,7 +555,7 @@ internal class KugouAudioPlayer(
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
                             if (CoreManager.isForeground) {
-                                mainHandler.post(progressTick)
+                                mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
@@ -1006,8 +1009,10 @@ internal class KugouAudioPlayer(
         val cached = if (!isRetry) getCachedUrl(hash, requestedQuality) else null
         if (cached != null) {
             currentResolved = cached
-            if (!isRetry) startStatsSession(entry.track, cached.resolvedQuality)
-            scrobbler.onTrackStart("${entry.id}:$epoch", mixSongId, durationMs)
+            if (!isRetry) {
+                startStatsSession(entry.track, cached.resolvedQuality)
+                scrobbler.onTrackStart("${entry.id}:$epoch", mixSongId, durationMs)
+            }
             runOnMainSync {
                 if (epoch != loadEpoch || !active) return@runOnMainSync
                 cancelIdleRelease()
@@ -1064,8 +1069,10 @@ internal class KugouAudioPlayer(
             cancelIdleRelease()
             cacheUrl(hash, requestedQuality, resolved)
             currentResolved = resolved
-            if (!isRetry) startStatsSession(entry.track, resolved.resolvedQuality)
-            scrobbler.onTrackStart("${entry.id}:$epoch", mixSongId, durationMs)
+            if (!isRetry) {
+                startStatsSession(entry.track, resolved.resolvedQuality)
+                scrobbler.onTrackStart("${entry.id}:$epoch", mixSongId, durationMs)
+            }
             val player = ensurePlayer()
             val item = MediaItem.Builder()
                 .setUri(Uri.parse(resolved.url))
@@ -1199,7 +1206,13 @@ internal class KugouAudioPlayer(
         runOnMainSync {
             exoPlayer?.seekTo(target)
             recordPositionMs(target)
-            if (isPlaying) schedulePreResolveIfNeeded()
+            if (isPlaying) {
+                schedulePreResolveIfNeeded()
+                if (CoreManager.isForeground) {
+                    mainHandler.removeCallbacks(progressTick)
+                    mainHandler.postDelayed(progressTick, FIRST_BEAT_CALIBRATION_MS)
+                }
+            }
             emitSnapshot()
         }
         return snapshot()
@@ -1519,6 +1532,7 @@ internal class KugouAudioPlayer(
 
     companion object {
         private const val POWER_SAVING_PROGRESS_MS = 2_000L
+        private const val FIRST_BEAT_CALIBRATION_MS = 250L
         private const val BG_INITIAL_CALIBRATION_DELAY_MS = 1_500L
         private const val BG_CALIBRATION_INTERVAL_MS = 20_000L
         private const val IDLE_RELEASE_MS = 2 * 60_000L
