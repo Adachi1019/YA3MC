@@ -21,7 +21,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import org.yaqmc.android.BuildConfig
+import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.kugou.KugouRuntime
+import org.yaqmc.android.lyrics.DesktopLyricsController
 import org.yaqmc.android.nativeui.NativePreferenceStore
+import org.yaqmc.android.netease.NeteaseRuntime
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -43,7 +47,13 @@ class PlaybackService : MediaSessionService() {
         when (key) {
             NativePreferenceStore.ALLOW_CONCURRENT_PLAYBACK -> handler.post { updateConcurrentPlayback() }
             NativePreferenceStore.LYRICON_ENABLED -> handler.post { updateLyricon() }
-            "lyrics" -> handler.post { lyricon?.onLyricPreferencesChanged() }
+            NativePreferenceStore.DESKTOP_LYRICS -> {
+                if (!shuttingDown) DesktopLyricsController.onPreferencesChanged(this)
+            }
+            "lyrics" -> handler.post {
+                lyricon?.onLyricPreferencesChanged()
+                if (!shuttingDown) DesktopLyricsController.onPreferencesChanged(this)
+            }
         }
     }
     private val callPoll = object : Runnable {
@@ -102,6 +112,7 @@ class PlaybackService : MediaSessionService() {
             onUserPlay = focusPolicy::onUserPlay,
             onPlaybackResourcesChanged = ::updatePlaybackResources,
             onStopRequested = ::stopAfterCore,
+            onUserStop = ::stopAllPlaybackAndSelf,
             onRepeatModeChanged = { mode ->
                 latestRepeatMode = mode
                 session?.setSessionExtras(Bundle().apply { putString("yaqmc.repeatMode", mode) })
@@ -112,6 +123,7 @@ class PlaybackService : MediaSessionService() {
         updateConcurrentPlayback()
         lyricon = LyriconOutput(this, preferences)
         updateLyricon()
+        DesktopLyricsController.attach(this, preferences)
         val sessionBuilder = MediaSession.Builder(this, player!!)
             .setId("yaqmc")
             .setExtras(Bundle().apply { putString("yaqmc.repeatMode", latestRepeatMode) })
@@ -132,24 +144,18 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Media3's ongoing definition includes buffering, unlike Player.isPlaying.
-        if (!isPlaybackOngoing()) stopSelf()
+        // Always stop playback immediately when the user swipes the app away from recents.
+        stopAllPlaybackAndSelf(fromTaskRemoved = true)
     }
 
     override fun onDestroy() {
-        shuttingDown = true
-        handler.removeCallbacks(releaseResourcesTask)
-        lyricon?.release()
-        lyricon = null
+        stopAllPlaybackInternal(fromTaskRemoved = false, callStopSelf = false)
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)
-        stopCallMonitoring()
         if (active === this) active = null
         if (noisyReceiverRegistered) {
             unregisterReceiver(noisyReceiver)
             noisyReceiverRegistered = false
         }
-        abandonAudioFocus()
-        updateWakeLock(false)
         session?.release()
         player?.close()
         player?.release()
@@ -257,13 +263,45 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun stopAfterCore() {
-        if (shuttingDown) return
+        stopAllPlaybackInternal(fromTaskRemoved = false, callStopSelf = true)
+    }
+
+    private fun stopAllPlaybackAndSelf(fromTaskRemoved: Boolean = false) {
+        stopAllPlaybackInternal(fromTaskRemoved = fromTaskRemoved, callStopSelf = true)
+    }
+
+    private fun stopAllPlaybackInternal(fromTaskRemoved: Boolean, callStopSelf: Boolean) {
+        if (shuttingDown) {
+            if (callStopSelf) stopSelf()
+            return
+        }
         shuttingDown = true
+        if (active === this) active = null
         handler.removeCallbacks(releaseResourcesTask)
         stopCallMonitoring()
+        lyricon?.release()
+        lyricon = null
+        if (fromTaskRemoved) {
+            DesktopLyricsController.release()
+        } else {
+            DesktopLyricsController.hideOnStop()
+        }
+        // Immediately silence and tear down every playback engine synchronously with zero IPC lag.
+        runCatching { NeteaseRuntime.stopImmediatelyForTaskRemoval() }
+        runCatching { KugouRuntime.stopImmediatelyForTaskRemoval() }
+        runCatching { CoreManager.audioBackend?.stopImmediately() }
+        if (CoreManager.isReady() && CoreManager.activeEngineOwner.engine == CoreManager.PlaybackEngine.RUST) {
+            runCatching { CoreManager.invokeNativeDirect("player_stop") }
+        }
         abandonAudioFocus()
         updateWakeLock(false)
-        stopSelf()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        if (callStopSelf) {
+            session?.let { s ->
+                runCatching { removeSession(s) }
+            }
+            stopSelf()
+        }
     }
 
     private fun updateLyricon() {

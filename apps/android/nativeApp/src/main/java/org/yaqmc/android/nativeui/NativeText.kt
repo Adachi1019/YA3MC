@@ -21,6 +21,7 @@ internal fun titleFor(kind: String): NativeText = NativeText(when (kind) {
     "settings" -> R.string.native_settings; "account" -> R.string.native_mine
     "storage-settings" -> R.string.native_cache_breakdown; "appearance-settings" -> R.string.native_appearance
     "lyric-settings" -> R.string.native_lyric_settings; "lyric-presets" -> R.string.native_preset_title
+    "desktop-lyrics-settings" -> R.string.native_desktop_lyrics
     "rear-display-settings" -> R.string.native_rear_display
     "diagnostics" -> R.string.native_diag_title; "issue-report" -> R.string.native_diag_report_issue
     "about" -> R.string.native_about_title; "album" -> R.string.native_albums
@@ -34,7 +35,7 @@ internal fun titleFor(kind: String): NativeText = NativeText(when (kind) {
 internal val nativeRootDestinations = listOf("library", "account")
 internal val nativeBrowsingRoots = setOf("library")
 internal val nativeSupportedProviders = setOf("qqmusic", "netease", "kugou")
-internal val nativeUtilityDestinations = setOf("settings", "storage-settings", "appearance-settings", "lyric-settings", "lyric-presets", "rear-display-settings", "statistics", "diagnostics", "issue-report", "about", "comments")
+internal val nativeUtilityDestinations = setOf("settings", "storage-settings", "appearance-settings", "lyric-settings", "lyric-presets", "desktop-lyrics-settings", "rear-display-settings", "statistics", "diagnostics", "issue-report", "about", "comments")
 internal fun selectedRoot(kind: String): String = when (kind) {
     "favorites", "account-playlists", "account-playlist", "recent", "downloads", "statistics" -> "library"
     else -> kind

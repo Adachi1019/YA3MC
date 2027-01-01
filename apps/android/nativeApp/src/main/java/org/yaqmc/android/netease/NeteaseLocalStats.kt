@@ -908,6 +908,57 @@ internal class NeteaseLocalStats internal constructor(private val file: File) {
         }
     }
 
+    /**
+     * Synchronously drops unreferenced track metadata, rewrites `netease_local_stats.json` in
+     * compact v2 tuple format, and removes stale temp files. Returns `(beforeBytes, afterBytes)`.
+     */
+    fun compactNow(): Pair<Long, Long> {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        val before = (if (file.isFile) file.length() else 0L) + (if (tmp.isFile) tmp.length() else 0L)
+        val payload: String
+        val shouldWrite: Boolean
+        synchronized(lock) {
+            val used = BooleanArray(tracks.size)
+            for (s in sessions) {
+                if (s.trackIdx in used.indices) used[s.trackIdx] = true
+            }
+            val nextTracks = mutableListOf<TrackMeta>()
+            val nextIndexByKey = HashMap<String, Int>()
+            val remap = IntArray(tracks.size) { -1 }
+            for (i in tracks.indices) {
+                if (!used[i]) continue
+                val meta = tracks[i]
+                remap[i] = nextTracks.size
+                nextTracks.add(meta)
+                nextIndexByKey[trackKey(meta.providerCode, meta.songId)] = remap[i]
+            }
+            val nextSessions = ArrayList<CompactSession>(sessions.size)
+            for (s in sessions) {
+                val mapped = if (s.trackIdx in remap.indices) remap[s.trackIdx] else -1
+                if (mapped >= 0) nextSessions.add(s.copy(trackIdx = mapped))
+            }
+            tracks = nextTracks
+            trackIndexByKey = nextIndexByKey
+            sessions = nextSessions
+            shouldWrite = nextSessions.isNotEmpty() || file.isFile
+            writeGeneration.incrementAndGet()
+            payload = serializeCompactV2(nextTracks, nextSessions)
+        }
+        try {
+            if (shouldWrite) {
+                file.parentFile?.mkdirs()
+                tmp.writeText(payload, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(payload, Charsets.UTF_8)
+                }
+            }
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
+        val after = if (file.isFile) file.length() else 0L
+        return before to after
+    }
+
     private fun persistLocked() {
         val tracksSnap = tracks.toList()
         val sessionsSnap = sessions.toList()

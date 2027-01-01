@@ -169,19 +169,22 @@ class NativeLyricsTest {
         ), wordSynchronized = true)
         val raw = lyrics.amllLines(NativeLyricPreferences())
         val springLed = anticipateAmllLineSwitches(raw, enableSpring = true, wordSynchronized = true)
-        assertEquals(820L, springLed[0].startTimeMs)
+        assertEquals(900L, springLed[0].startTimeMs)
         assertEquals(1_000L, springLed[0].words.single().startTimeMs)
-        assertEquals(2_820L, springLed[1].startTimeMs)
+        assertEquals(2_900L, springLed[1].startTimeMs)
         assertEquals(3_000L, springLed[1].words.single().startTimeMs)
-        assertEquals(4_320L, springLed[2].startTimeMs)
+        assertEquals(4_400L, springLed[2].startTimeMs)
         assertEquals(4_500L, springLed[2].words.single().startTimeMs)
+        assertTrue(springLed[0].endTimeMs <= springLed[1].startTimeMs)
+        assertTrue(springLed[1].endTimeMs <= springLed[2].startTimeMs)
         val snapLed = anticipateAmllLineSwitches(raw, enableSpring = false, wordSynchronized = true)
-        assertEquals(2_920L, snapLed[1].startTimeMs)
-        // Line-synced LRC with back-to-back timestamps still gets the full 180 ms scroll lead.
+        assertEquals(2_940L, snapLed[1].startTimeMs)
+        // Line-synced LRC with back-to-back timestamps gets full 100 ms lead with zero overlap.
         val lrc = Lyrics("lrc", 0, listOf(LyricLine(1_000, null, "a"), LyricLine(3_000, null, "b")), wordSynchronized = false)
         val lrcLed = anticipateAmllLineSwitches(lrc.amllLines(NativeLyricPreferences()), enableSpring = true, wordSynchronized = false)
-        assertEquals(820L, lrcLed[0].startTimeMs)
-        assertEquals(2_820L, lrcLed[1].startTimeMs)
+        assertEquals(900L, lrcLed[0].startTimeMs)
+        assertEquals(2_900L, lrcLed[1].startTimeMs)
+        assertTrue(lrcLed[0].endTimeMs <= lrcLed[1].startTimeMs)
     }
 
     @Test fun activeIndexHandlesOverlappingDuetLinesAccurately() {

@@ -104,6 +104,9 @@ internal class NeteaseAudioPlayer(
     private var preQueuedEntryId: String? = null
     private var preQueuedSelection: NeteaseResolvedUrl? = null
     private var loadEpoch = 0L
+    private var stallWatchStartPosMs: Long = -1L
+    private var stallRecoveryAttempts: Int = 0
+    private val playheadStallWatch = Runnable { checkPlayheadStall() }
 
     private data class CachedResolvedUrl(
         val songId: String,
@@ -354,8 +357,8 @@ internal class NeteaseAudioPlayer(
             .experimentalSetDynamicSchedulingEnabled(true)
             .build()
             .also { player ->
-                // Enable DSP hardware audio offload for supported formats (MP3/AAC) without
-                // enabling offload-sleep scheduling, so background gapless transitions stay reliable.
+                // Enable DSP hardware audio offload + dynamic scheduling for minimal background CPU/power;
+                // auto-disables offload dynamically if the stall watchdog ever catches a silent freeze.
                 val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
                     .setIsGaplessSupportRequired(false)
@@ -451,6 +454,9 @@ internal class NeteaseAudioPlayer(
                                 // Avoid a transient "paused" snapshot while playWhenReady is true, which
                                 // would make PlaybackService drop WakeLock/AudioFocus mid-transition.
                                 phase = if (player.isPlaying) "playing" else if (playWhenReady) "buffering" else "paused"
+                                if (playWhenReady && !player.isPlaying) {
+                                    schedulePlayheadStallWatch(player.currentPosition)
+                                }
                                 if (prevDur <= 0L && durationMs > 0L && player.isPlaying && preQueuedEntryId == null) {
                                     schedulePreResolveIfNeeded()
                                 }
@@ -458,6 +464,7 @@ internal class NeteaseAudioPlayer(
                             }
                             Player.STATE_ENDED -> {
                                 clearPrepareTimeout()
+                                cancelPlayheadStallWatch()
                                 cancelPreResolve()
                                 preQueuedEntryId = null
                                 preQueuedSelection = null
@@ -488,11 +495,13 @@ internal class NeteaseAudioPlayer(
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
+                            schedulePlayheadStallWatch(player.currentPosition)
                             schedulePreResolveIfNeeded()
                         } else if (phase == "playing" && !playWhenReady && player.playbackState != Player.STATE_ENDED) {
                             phase = "paused"
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
+                            cancelPlayheadStallWatch()
                             cancelPreResolve()
                             scheduleIdleRelease()
                         }
@@ -502,6 +511,7 @@ internal class NeteaseAudioPlayer(
                     override fun onPlayerError(error: PlaybackException) {
                         if (!active) return
                         clearPrepareTimeout()
+                        cancelPlayheadStallWatch()
                         cancelPreResolve()
                         val failedTag = player.currentMediaItem?.localConfiguration?.tag as? String
                         val failedOnAutoAdvance = failedTag != null && failedTag == preQueuedEntryId
@@ -550,9 +560,12 @@ internal class NeteaseAudioPlayer(
                             }
                         }
                         isPlaying = false
+                        playWhenReady = false
                         scrobbler.onPlayingChanged(false)
                         setStatsPlaying(false)
                         mainHandler.removeCallbacks(progressTick)
+                        mainHandler.removeCallbacks(bgCalibrationTick)
+                        cancelPlayheadStallWatch()
                         phase = "recoverable-error"
                         lastErrorCode = when (error.errorCode) {
                             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
@@ -601,6 +614,10 @@ internal class NeteaseAudioPlayer(
             orderMode = if (shuffle) "shuffle" else "sequential"
             if (shuffle) repeatMode = "off"
             persistMode()
+        } else {
+            val (savedOrder, savedRepeat) = PlaybackPersistence.splitMode(PlaybackPersistence.loadMode(appContext))
+            orderMode = savedOrder
+            repeatMode = savedRepeat
         }
         entries = list
         if (orderMode == "shuffle") {
@@ -661,7 +678,7 @@ internal class NeteaseAudioPlayer(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
         } else {
-            mainHandler.post(block)
+            mainHandler.postAtFrontOfQueue(block)
         }
     }
 
@@ -671,15 +688,24 @@ internal class NeteaseAudioPlayer(
         runOnMainSync {
             val player = exoPlayer
             if (player != null && player.currentMediaItem != null && phase !in setOf("fatal-error", "recoverable-error", "ended")) {
-                recordPositionMs(player.currentPosition)
-                if (player.playbackState == Player.STATE_READY) {
-                    phase = "playing"
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                recordPositionMs(pos)
+                if (player.playbackState == Player.STATE_IDLE) {
+                    player.prepare()
+                } else if (player.playbackState == Player.STATE_READY && !player.isPlaying && player.playWhenReady) {
+                    // Flush stalled AudioSink / stream position so tapping Play actually resumes.
+                    player.seekTo(pos)
+                    player.prepare()
+                }
+                phase = if (player.playbackState == Player.STATE_READY) {
                     isPlaying = true
+                    "playing"
                 } else {
-                    phase = "buffering"
+                    "buffering"
                 }
                 player.play()
                 cancelIdleRelease()
+                schedulePlayheadStallWatch(pos)
                 emitSnapshot()
             } else {
                 cancelIdleRelease()
@@ -698,6 +724,7 @@ internal class NeteaseAudioPlayer(
         runOnMainSync {
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
+            cancelPlayheadStallWatch()
             cancelPreResolve()
             clearPrepareTimeout()
             exoPlayer?.let { player ->
@@ -719,6 +746,7 @@ internal class NeteaseAudioPlayer(
         phase = "stopped"
         recordPositionMs(0L)
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
@@ -729,11 +757,51 @@ internal class NeteaseAudioPlayer(
         runOnMainSync {
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
-            exoPlayer?.stop()
-            exoPlayer?.clearMediaItems()
+            exoPlayer?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+                p.stop()
+                p.clearMediaItems()
+            }
+            scheduleIdleRelease()
             emitSnapshot()
         }
         return snapshot()
+    }
+
+    /** Synchronously silences and releases ExoPlayer when the task is swiped away. */
+    fun stopImmediatelyForTaskRemoval() {
+        val currentPos = currentPositionOrNull() ?: positionMs
+        if (entries.isNotEmpty() && currentIndex in entries.indices) {
+            persistPlaybackState(currentPos)
+        }
+        playWhenReady = false
+        isPlaying = false
+        phase = "stopped"
+        resolveJob?.cancel()
+        cancelPlayheadStallWatch()
+        cancelPreResolve()
+        clearPrepareTimeout()
+        preQueuedEntryId = null
+        preQueuedSelection = null
+        loadEpoch++
+        scrobbler.onStop()
+        flushStatsSession(completed = false)
+        runOnMainSync {
+            mainHandler.removeCallbacks(progressTick)
+            mainHandler.removeCallbacks(bgCalibrationTick)
+            mainHandler.removeCallbacks(idleReleaseTick)
+            exoPlayer?.let { p ->
+                runCatching { p.volume = 0f }
+                runCatching { p.playWhenReady = false }
+                runCatching { p.pause() }
+                runCatching { p.stop() }
+                runCatching { p.clearMediaItems() }
+                runCatching { p.release() }
+            }
+            exoPlayer = null
+            emitSnapshot()
+        }
     }
 
     fun deactivate() {
@@ -746,6 +814,7 @@ internal class NeteaseAudioPlayer(
         active = false
         playWhenReady = false
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
@@ -754,11 +823,15 @@ internal class NeteaseAudioPlayer(
         loadEpoch++
         scrobbler.onStop()
         flushStatsSession(completed = false)
-        mainHandler.post {
+        runOnMainSync {
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
-            exoPlayer?.stop()
-            exoPlayer?.clearMediaItems()
+            exoPlayer?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+                p.stop()
+                p.clearMediaItems()
+            }
             isPlaying = false
             phase = "idle"
         }
@@ -1037,6 +1110,55 @@ internal class NeteaseAudioPlayer(
         mainHandler.postDelayed(task, PREPARE_TIMEOUT_MS)
     }
 
+    private fun cancelPlayheadStallWatch() {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        stallWatchStartPosMs = -1L
+    }
+
+    private fun schedulePlayheadStallWatch(startPosMs: Long) {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        if (!active || !playWhenReady) return
+        stallWatchStartPosMs = startPosMs.coerceAtLeast(0L)
+        mainHandler.postDelayed(playheadStallWatch, STALL_WATCH_DELAY_MS)
+    }
+
+    private fun checkPlayheadStall() {
+        val player = exoPlayer ?: return
+        if (!active || !playWhenReady) return
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) return
+        val startPos = stallWatchStartPosMs
+        val currentPos = player.currentPosition.coerceAtLeast(0L)
+        if (startPos < 0L || currentPos != startPos) {
+            stallRecoveryAttempts = 0
+            stallWatchStartPosMs = -1L
+            return
+        }
+        val entry = entries.getOrNull(currentIndex) ?: return
+        if (stallRecoveryAttempts == 0) {
+            stallRecoveryAttempts = 1
+            logDebug("playhead stalled at ${currentPos}ms; disabling offload & forcing seek flush recovery")
+            val disableOffload = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                .build()
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setAudioOffloadPreferences(disableOffload)
+                .build()
+            player.seekTo(currentPos)
+            player.prepare()
+            player.play()
+            schedulePlayheadStallWatch(currentPos)
+            return
+        }
+        stallRecoveryAttempts = 0
+        if (!currentTrackRetried) {
+            currentTrackRetried = true
+            removeCachedResolvedUrl(entry.track.optString("id"))
+            logDebug("playhead stalled again; reloading track")
+            loadCurrentAndPlay(resumeAtMs = currentPos, isRetry = true)
+        }
+    }
+
     private fun cancelPreResolve() {
         mainHandler.removeCallbacks(preResolveTask)
         mainHandler.removeCallbacks(preQueueTask)
@@ -1234,11 +1356,13 @@ internal class NeteaseAudioPlayer(
         if (!isRetry) currentTrackRetried = false
         if (!fromAutoAdvance && !isRetry) consecutiveAutoSkipFailures = 0
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
         preQueuedSelection = null
         mainHandler.removeCallbacks(progressTick)
+        mainHandler.removeCallbacks(bgCalibrationTick)
 
         // Update phase BEFORE pausing the old player so onIsPlayingChanged(false) never emits a
         // spurious "paused" snapshot during track switching.
@@ -1526,5 +1650,6 @@ internal class NeteaseAudioPlayer(
         const val BG_INITIAL_CALIBRATION_DELAY_MS = 1_500L
         const val BG_CALIBRATION_INTERVAL_MS = 20_000L
         const val FIRST_BEAT_CALIBRATION_MS = 250L
+        const val STALL_WATCH_DELAY_MS = 2_500L
     }
 }

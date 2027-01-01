@@ -94,4 +94,9 @@ internal object KugouRuntime {
         qrPollJob?.cancel()
         qrPollJob = null
     }
+
+    fun stopImmediatelyForTaskRemoval() {
+        if (!initialized) return
+        player.stopImmediatelyForTaskRemoval()
+    }
 }

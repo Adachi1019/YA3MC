@@ -28,6 +28,7 @@ class CorePlayer(
     private val onUserPlay: () -> Unit,
     private val onPlaybackResourcesChanged: (Boolean) -> Unit,
     private val onStopRequested: () -> Unit,
+    private val onUserStop: () -> Unit = {},
     private val onRepeatModeChanged: (String) -> Unit = {},
     private val sendCoreRequest: (String, String, (String) -> Unit) -> Unit = { method, params, response ->
         CoreManager.invoke(method, params, onResponse = response)
@@ -161,6 +162,12 @@ class CorePlayer(
         onUserPause()
         playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
         setPlaybackIntent(false)
+        // Stop audio synchronously on the active backend before waiting for Core/bridge confirmation.
+        when (CoreManager.activeEngineOwner.engine) {
+            CoreManager.PlaybackEngine.RUST -> CoreManager.audioBackend?.stopImmediately()
+            else -> Unit
+        }
+        onUserStop()
         return invokeCore("player_stop", onSuccess = onStopRequested)
     }
 

@@ -26,6 +26,7 @@ internal class NeteaseCoreBridge(
 ) : NativeCoreApi {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("native-ui", Context.MODE_PRIVATE)
+    private val switchSerial = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         NeteaseRuntime.ensureInitialized(appContext)
@@ -79,6 +80,7 @@ internal class NeteaseCoreBridge(
 
         // Switch ownership between NetEase, KuGou, and QQ Music playback engines cleanly.
         if (method == "player_play_tracks") {
+            val mySwitch = switchSerial.incrementAndGet()
             val request = params.optJSONObject("request") ?: JSONObject()
             val tracks = request.optJSONArray("tracks") ?: JSONArray()
             val firstProvider = tracks.optJSONObject(0)?.optJSONObject("provider")?.optString("providerId").orEmpty()
@@ -86,12 +88,14 @@ internal class NeteaseCoreBridge(
             if (firstProvider == NeteaseClient.PROVIDER_ID) {
                 kugouPlayer.deactivate()
                 preparePlaybackFocus(method)
+                if (switchSerial.get() != mySwitch) return player.snapshot()
                 val startAt = request.optString("startAtId").takeIf(String::isNotBlank)
                 val shuffle = if (request.has("shuffle")) request.optBoolean("shuffle") else null
                 return player.playTracks(tracks, startAt, shuffle)
             } else if (firstProvider == org.yaqmc.android.kugou.KugouClient.PROVIDER_ID) {
                 player.deactivate()
                 preparePlaybackFocus(method)
+                if (switchSerial.get() != mySwitch) return kugouPlayer.snapshot()
                 val startAt = request.optString("startAtId").takeIf(String::isNotBlank)
                 val shuffle = if (request.has("shuffle")) request.optBoolean("shuffle") else null
                 return kugouPlayer.playTracks(tracks, startAt, shuffle)
@@ -102,6 +106,7 @@ internal class NeteaseCoreBridge(
                     CoreManager.switchPlaybackEngine(CoreManager.PlaybackEngine.RUST)
                 }
                 val result = delegate.invoke(method, params, host)
+                if (switchSerial.get() != mySwitch) return result
                 // Reapply persisted playback mode on Rust Core when switching back from NetEase/KuGou.
                 // Both sequential and shuffle always loop the full list on Rust Core via RepeatMode::All.
                 val (o, r) = org.yaqmc.android.media.PlaybackPersistence.splitMode(savedMode)
@@ -120,6 +125,7 @@ internal class NeteaseCoreBridge(
             }
         }
         if (method == "continuation_start") {
+            switchSerial.incrementAndGet()
             player.deactivate()
             kugouPlayer.deactivate()
             if (CoreManager.activeEngineOwner.engine != CoreManager.PlaybackEngine.RUST) {

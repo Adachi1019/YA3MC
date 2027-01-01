@@ -14,6 +14,7 @@ internal data class NativePreferences(
     val lyricPresets: NativeLyricPresetPreferences = NativeLyricPresetPreferences(),
     val allowConcurrentPlayback: Boolean = false,
     val lyriconEnabled: Boolean = false,
+    val desktopLyrics: DesktopLyricsPreferences = DesktopLyricsPreferences(),
     val selectedProvider: String = "qqmusic",
     val neteasePlayReportEnabled: Boolean = true,
     val kugouPlayReportEnabled: Boolean = true,
@@ -49,6 +50,7 @@ internal class NativePreferenceStore(private val storage: SharedPreferences) {
         lyricPresets = NativeLyricPresetPreferences.decode(read("lyric-presets")),
         allowConcurrentPlayback = readAllowConcurrentPlayback(storage),
         lyriconEnabled = readLyriconEnabled(storage),
+        desktopLyrics = DesktopLyricsPreferences.decode(read(DESKTOP_LYRICS)),
         selectedProvider = normalizeProvider(read(SELECTED_PROVIDER)),
         neteasePlayReportEnabled = readNeteasePlayReportEnabled(storage),
         kugouPlayReportEnabled = readKugouPlayReportEnabled(storage),
@@ -79,6 +81,19 @@ internal class NativePreferenceStore(private val storage: SharedPreferences) {
     fun setLyriconEnabled(value: Boolean) {
         storage.edit { putBoolean(LYRICON_ENABLED, value) }
         _state.value = _state.value.copy(lyriconEnabled = value)
+    }
+
+    fun setDesktopLyrics(value: DesktopLyricsPreferences) {
+        val normalized = value.normalized()
+        storage.edit { putString(DESKTOP_LYRICS, normalized.json()) }
+        _state.value = _state.value.copy(desktopLyrics = normalized)
+    }
+
+    fun reloadDesktopLyricsFromStorage() {
+        val decoded = DesktopLyricsPreferences.decode(read(DESKTOP_LYRICS))
+        if (_state.value.desktopLyrics != decoded) {
+            _state.value = _state.value.copy(desktopLyrics = decoded)
+        }
     }
 
     fun setTheme(value: String) {
@@ -116,6 +131,7 @@ internal class NativePreferenceStore(private val storage: SharedPreferences) {
     companion object {
         const val ALLOW_CONCURRENT_PLAYBACK = "allow-concurrent-playback"
         const val LYRICON_ENABLED = "lyricon-enabled"
+        const val DESKTOP_LYRICS = "desktop-lyrics"
         const val SELECTED_PROVIDER = "selected-provider"
         const val NETEASE_PLAY_REPORT_ENABLED = "netease-play-report-enabled"
         const val NETEASE_PREFERRED_QUALITY = "netease-preferred-quality"

@@ -68,13 +68,14 @@ internal fun Lyrics.amllLines(settings: NativeLyricPreferences): List<AmllLine> 
 }
 
 private const val MAX_AMLL_LINE_MS = 60_000L
-private const val AMLL_SPRING_LINE_LEAD_MS = 180L
-private const val AMLL_SNAP_LINE_LEAD_MS = 80L
-private const val AMLL_MAX_WORD_OVERLAP_MS = 80L
+private const val AMLL_SPRING_LINE_LEAD_MS = 100L
+private const val AMLL_SNAP_LINE_LEAD_MS = 60L
+private const val AMLL_MAX_WORD_OVERLAP_MS = 60L
 
 /**
  * Anticipates AMLL line-focus switches slightly ahead of the vocal onset so AMLL's spring scroll
- * and 50 ms stagger glide the incoming line into focus right on the beat instead of feeling late.
+ * glides the incoming line into focus cleanly on the beat, while clamping the previous line's
+ * `endTimeMs` so adjacent lines never overlap and fight for active focus during transitions.
  * Individual [AmllWord] timestamps remain untouched so word-by-word karaoke stays dead-on-beat.
  */
 internal fun anticipateAmllLineSwitches(
@@ -104,8 +105,22 @@ internal fun anticipateAmllLineSwitches(
             0L
         }
         val anticipatedStart = rawLeadStart.coerceIn(minAllowed, cur.startTimeMs)
-        out += if (anticipatedStart != cur.startTimeMs) {
-            cur.copy(startTimeMs = anticipatedStart)
+        // Shrink previous line's endTimeMs so two lines never collide as active at the same time.
+        if (prev != null && prevOrig != null && prev.endTimeMs > anticipatedStart) {
+            val prevMinEnd = if (wordSynchronized) {
+                val prevLastWordEnd = prevOrig.words.lastOrNull()?.endTimeMs ?: prev.startTimeMs
+                maxOf(prev.startTimeMs, minOf(prevLastWordEnd, prev.endTimeMs))
+            } else {
+                prev.startTimeMs
+            }
+            val clampedEnd = maxOf(prevMinEnd, anticipatedStart).coerceAtMost(prev.endTimeMs)
+            if (clampedEnd != prev.endTimeMs) {
+                out[out.lastIndex] = prev.copy(endTimeMs = clampedEnd)
+            }
+        }
+        val safeEnd = cur.endTimeMs.coerceAtLeast(anticipatedStart)
+        out += if (anticipatedStart != cur.startTimeMs || safeEnd != cur.endTimeMs) {
+            cur.copy(startTimeMs = anticipatedStart, endTimeMs = safeEnd)
         } else {
             cur
         }

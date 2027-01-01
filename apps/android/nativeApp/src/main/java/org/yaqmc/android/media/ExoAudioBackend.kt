@@ -32,6 +32,15 @@ class ExoAudioBackend(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext)
     private val exoPlayer: ExoPlayer
+    @Volatile private var desiredVolume: Float = 1f
+
+    private fun runOnMainNow(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.postAtFrontOfQueue(block)
+        }
+    }
 
     @Volatile var currentPositionMs: Long = 0L
         private set
@@ -60,6 +69,9 @@ class ExoAudioBackend(context: Context) {
      */
     private val loadEpoch = AtomicLong(0L)
     private var activeListener: Player.Listener? = null
+    private var stallWatchStartPosMs: Long = -1L
+    private var stallRecoveryAttempts: Int = 0
+    private val playheadStallWatch = Runnable { checkPlayheadStall() }
 
     /**
      * Fails a load whose source never reaches READY or ERROR.
@@ -172,7 +184,8 @@ class ExoAudioBackend(context: Context) {
 
         // ExoPlayer only allows its configuration to be touched on its application (main) looper.
         mainHandler.post {
-            // Enable Media3 Audio Offload (allows DSP hardware offloading and deep sleep scheduling on Android)
+            // Enable Media3 Audio Offload + dynamic scheduling for minimal background CPU/power;
+            // auto-disables offload dynamically if the stall watchdog ever catches a silent freeze.
             val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
                 .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
                 .setIsGaplessSupportRequired(false)
@@ -242,12 +255,16 @@ class ExoAudioBackend(context: Context) {
                     } else {
                         mainHandler.postDelayed(bgCalibrationUpdater, BG_INITIAL_CALIBRATION_DELAY_MS)
                     }
+                    schedulePlayheadStallWatch(exoPlayer.currentPosition)
+                } else {
+                    cancelPlayheadStallWatch()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (epoch != loadEpoch.get()) return
                 clearPrepareTimeout()
+                cancelPlayheadStallWatch()
                 errorKind = classifyError(error)
                 lastError = error.message
                 isPlaying = false
@@ -304,6 +321,7 @@ class ExoAudioBackend(context: Context) {
 
             attachListener(epoch)
             try {
+                exoPlayer.volume = desiredVolume
                 configurePlayer()
                 exoPlayer.prepare()
                 reportState()
@@ -370,28 +388,110 @@ class ExoAudioBackend(context: Context) {
             exoPlayer.setMediaSource(protectedSourceFactory.createMediaSource(mediaItem))
         }
     }
-    fun play() {
-        mainHandler.post {
-            if (CoreManager.activeEngineOwner.engine != CoreManager.PlaybackEngine.RUST) return@post
+    private fun cancelPlayheadStallWatch() {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        stallWatchStartPosMs = -1L
+    }
+
+    private fun schedulePlayheadStallWatch(startPosMs: Long) {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        if (!exoPlayer.playWhenReady) return
+        stallWatchStartPosMs = startPosMs.coerceAtLeast(0L)
+        mainHandler.postDelayed(playheadStallWatch, STALL_WATCH_DELAY_MS)
+    }
+
+    private fun checkPlayheadStall() {
+        if (!exoPlayer.playWhenReady || isEnded) return
+        if (exoPlayer.playbackState == Player.STATE_ENDED || exoPlayer.playbackState == Player.STATE_IDLE) return
+        val startPos = stallWatchStartPosMs
+        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (startPos < 0L || currentPos != startPos) {
+            stallRecoveryAttempts = 0
+            stallWatchStartPosMs = -1L
+            return
+        }
+        if (stallRecoveryAttempts == 0) {
+            stallRecoveryAttempts = 1
+            android.util.Log.w("YAQMC.Offload", "qq playhead stalled at ${currentPos}ms; disabling offload & flushing")
+            val disableOffload = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                .build()
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setAudioOffloadPreferences(disableOffload)
+                .build()
+            exoPlayer.seekTo(currentPos)
+            exoPlayer.prepare()
             exoPlayer.play()
+            schedulePlayheadStallWatch(currentPos)
+        } else {
+            stallRecoveryAttempts = 0
+        }
+    }
+
+    fun play() {
+        runOnMainNow {
+            if (CoreManager.activeEngineOwner.engine != CoreManager.PlaybackEngine.RUST) return@runOnMainNow
+            exoPlayer.volume = desiredVolume
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (exoPlayer.mediaItemCount > 0 && exoPlayer.playbackState == Player.STATE_IDLE) {
+                exoPlayer.prepare()
+            } else if (exoPlayer.playbackState == Player.STATE_READY && !exoPlayer.isPlaying && exoPlayer.playWhenReady) {
+                exoPlayer.seekTo(pos)
+                exoPlayer.prepare()
+            }
+            exoPlayer.play()
+            schedulePlayheadStallWatch(pos)
         }
     }
 
     fun pause() {
-        mainHandler.post {
+        runOnMainNow {
+            cancelPlayheadStallWatch()
+            exoPlayer.playWhenReady = false
             exoPlayer.pause()
         }
     }
 
     fun stop() {
         val epoch = loadEpoch.incrementAndGet()
-        mainHandler.post {
-            if (epoch != loadEpoch.get()) return@post
+        runOnMainNow {
+            if (epoch != loadEpoch.get()) return@runOnMainNow
             clearPrepareTimeout()
+            cancelPlayheadStallWatch()
             mainHandler.removeCallbacks(progressUpdater)
             mainHandler.removeCallbacks(bgCalibrationUpdater)
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
+            activeListener?.let { exoPlayer.removeListener(it) }
+            activeListener = null
+            isPlaying = false
+            isBuffering = false
+            isEnded = false
+            currentPositionMs = 0L
+            durationMs = C.TIME_UNSET
+            lastError = null
+            errorKind = null
+            reportState(clearDuration = true)
+        }
+    }
+
+    /** Immediately mutes and tears down current playback without waiting on the message queue. */
+    fun stopImmediately() {
+        val epoch = loadEpoch.incrementAndGet()
+        runOnMainNow {
+            if (epoch != loadEpoch.get()) return@runOnMainNow
+            clearPrepareTimeout()
+            cancelPlayheadStallWatch()
+            mainHandler.removeCallbacks(progressUpdater)
+            mainHandler.removeCallbacks(bgCalibrationUpdater)
+            runCatching { exoPlayer.volume = 0f }
+            runCatching { exoPlayer.playWhenReady = false }
+            runCatching { exoPlayer.pause() }
+            runCatching { exoPlayer.stop() }
+            runCatching { exoPlayer.clearMediaItems() }
             activeListener?.let { exoPlayer.removeListener(it) }
             activeListener = null
             isPlaying = false
@@ -448,8 +548,10 @@ class ExoAudioBackend(context: Context) {
     }
 
     fun setVolume(volume: Float) {
-        mainHandler.post {
-            exoPlayer.volume = volume.coerceIn(0f, 1f)
+        val clamped = volume.coerceIn(0f, 1f)
+        desiredVolume = clamped
+        runOnMainNow {
+            exoPlayer.volume = clamped
         }
     }
 
@@ -530,6 +632,7 @@ class ExoAudioBackend(context: Context) {
         private const val BG_CALIBRATION_INTERVAL_MS = 20_000L
         /** Upper bound for a load that never reaches READY or ERROR. */
         private const val PREPARE_TIMEOUT_MS = 15_000L
+        private const val STALL_WATCH_DELAY_MS = 2_500L
 
         /**
          * Sent to Rust when the duration is unknown.

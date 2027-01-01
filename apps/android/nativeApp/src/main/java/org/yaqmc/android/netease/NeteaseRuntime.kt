@@ -101,6 +101,11 @@ internal object NeteaseRuntime {
         qrPollJob = null
     }
 
+    fun stopImmediatelyForTaskRemoval() {
+        if (!initialized) return
+        player.stopImmediatelyForTaskRemoval()
+    }
+
     private fun handleExternalCommand(
         method: String,
         paramsJson: String,

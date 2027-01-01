@@ -202,6 +202,11 @@ private fun LocalStatistics(model: NativeViewModel) {
                         modifier = Modifier.testTag("statistics-import-json")) {
                         Text(stringResource(if (state.exporting == "import") R.string.native_stats_importing else R.string.native_stats_import_json))
                     }
+                    NativeOutlinedButton(enabled = state.exporting == null && !state.clearing,
+                        onClick = { model.compactStatistics(context) },
+                        modifier = Modifier.testTag("statistics-compact")) {
+                        Text(stringResource(if (state.exporting == "compact") R.string.native_stats_compacting else R.string.native_stats_compact))
+                    }
                     NativeOutlinedButton(enabled = !state.clearing && state.exporting == null, onClick = { confirmClear = true }) {
                         Text(stringResource(R.string.native_stats_clear), color = MaterialTheme.colorScheme.error)
                     }

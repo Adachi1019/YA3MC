@@ -80,6 +80,9 @@ internal class KugouAudioPlayer(
     private var preQueuedEntryId: String? = null
     private var preQueuedResolved: KugouResolvedUrl? = null
     private var loadEpoch = 0L
+    private var stallWatchStartPosMs: Long = -1L
+    private var stallRecoveryAttempts: Int = 0
+    private val playheadStallWatch = Runnable { checkPlayheadStall() }
 
     private val statsLock = Any()
     private var statsTrack: JSONObject? = null
@@ -196,7 +199,7 @@ internal class KugouAudioPlayer(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             block()
         } else {
-            mainHandler.post(block)
+            mainHandler.postAtFrontOfQueue(block)
         }
     }
 
@@ -415,6 +418,8 @@ internal class KugouAudioPlayer(
             .experimentalSetDynamicSchedulingEnabled(true)
             .build()
             .also { player ->
+                // Enable DSP hardware audio offload + dynamic scheduling for minimal background CPU/power;
+                // auto-disables offload dynamically if the stall watchdog ever catches a silent freeze.
                 val offloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
                     .setIsGaplessSupportRequired(false)
@@ -518,6 +523,9 @@ internal class KugouAudioPlayer(
                                 recordPositionMs(player.currentPosition)
                                 // Avoid transient "paused" snapshot while playWhenReady is true.
                                 phase = if (player.isPlaying) "playing" else if (playWhenReady) "buffering" else "paused"
+                                if (playWhenReady && !player.isPlaying) {
+                                    schedulePlayheadStallWatch(player.currentPosition)
+                                }
                                 if (prevDur <= 0L && durationMs > 0L && player.isPlaying && preQueuedEntryId == null) {
                                     schedulePreResolveIfNeeded()
                                 }
@@ -525,6 +533,7 @@ internal class KugouAudioPlayer(
                             }
                             Player.STATE_ENDED -> {
                                 clearPrepareTimeout()
+                                cancelPlayheadStallWatch()
                                 cancelPreResolve()
                                 preQueuedEntryId = null
                                 preQueuedResolved = null
@@ -559,11 +568,13 @@ internal class KugouAudioPlayer(
                             } else {
                                 mainHandler.postDelayed(bgCalibrationTick, BG_INITIAL_CALIBRATION_DELAY_MS)
                             }
+                            schedulePlayheadStallWatch(player.currentPosition)
                             schedulePreResolveIfNeeded()
                         } else if (phase == "playing" && !playWhenReady && player.playbackState != Player.STATE_ENDED) {
                             phase = "paused"
                             mainHandler.removeCallbacks(progressTick)
                             mainHandler.removeCallbacks(bgCalibrationTick)
+                            cancelPlayheadStallWatch()
                             cancelPreResolve()
                             scheduleIdleRelease()
                         }
@@ -574,6 +585,7 @@ internal class KugouAudioPlayer(
                         if (!active) return
                         android.util.Log.e("KugouPlayer", "ExoPlayer error code=${error.errorCode} url=${currentResolved?.url}", error)
                         clearPrepareTimeout()
+                        cancelPlayheadStallWatch()
                         cancelPreResolve()
                         mainHandler.removeCallbacks(progressTick)
                         mainHandler.removeCallbacks(bgCalibrationTick)
@@ -611,10 +623,12 @@ internal class KugouAudioPlayer(
                                 .setMediaId(extractTrackHash(entry.track))
                                 .setTag(entry.id)
                                 .build()
+                            cancelPlayheadStallWatch()
                             player.setMediaItem(item, resumePos.coerceAtLeast(0L))
                             player.prepare()
                             player.playWhenReady = true
                             schedulePrepareTimeout(loadEpoch)
+                            schedulePlayheadStallWatch(resumePos)
                             return
                         }
                         if (entry != null && playWhenReady && !currentTrackRetried) {
@@ -680,6 +694,7 @@ internal class KugouAudioPlayer(
         active = false
         playWhenReady = false
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
@@ -690,11 +705,15 @@ internal class KugouAudioPlayer(
         loadEpoch++
         flushStatsSession(completed = false)
         scrobbler.onStop()
-        mainHandler.post {
+        runOnMainSync {
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
-            exoPlayer?.stop()
-            exoPlayer?.clearMediaItems()
+            exoPlayer?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+                p.stop()
+                p.clearMediaItems()
+            }
             isPlaying = false
             phase = "idle"
             scheduleIdleRelease()
@@ -719,6 +738,11 @@ internal class KugouAudioPlayer(
             if (shuffle) repeatMode = "off"
             syncExoRepeatMode()
             persistMode()
+        } else {
+            val (savedOrder, savedRepeat) = PlaybackPersistence.splitMode(PlaybackPersistence.loadMode(appContext))
+            orderMode = savedOrder
+            repeatMode = savedRepeat
+            syncExoRepeatMode()
         }
         if (orderMode == "shuffle") {
             val anchorId = if (!startAtId.isNullOrBlank()) {
@@ -826,6 +850,71 @@ internal class KugouAudioPlayer(
         }
         prepareTimeoutTask = task
         mainHandler.postDelayed(task, PREPARE_TIMEOUT_MS)
+    }
+
+    private fun cancelPlayheadStallWatch() {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        stallWatchStartPosMs = -1L
+    }
+
+    private fun schedulePlayheadStallWatch(startPosMs: Long) {
+        mainHandler.removeCallbacks(playheadStallWatch)
+        if (!active || !playWhenReady) return
+        stallWatchStartPosMs = startPosMs.coerceAtLeast(0L)
+        mainHandler.postDelayed(playheadStallWatch, STALL_WATCH_DELAY_MS)
+    }
+
+    private fun checkPlayheadStall() {
+        val player = exoPlayer ?: return
+        if (!active || !playWhenReady) return
+        if (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) return
+        val startPos = stallWatchStartPosMs
+        val currentPos = player.currentPosition.coerceAtLeast(0L)
+        if (startPos < 0L || currentPos != startPos) {
+            stallRecoveryAttempts = 0
+            stallWatchStartPosMs = -1L
+            return
+        }
+        val entry = entries.getOrNull(currentIndex) ?: return
+        if (stallRecoveryAttempts == 0) {
+            stallRecoveryAttempts = 1
+            android.util.Log.w("KugouPlayer", "playhead stalled at ${currentPos}ms; disabling offload & forcing seek flush recovery")
+            val disableOffload = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                .build()
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setAudioOffloadPreferences(disableOffload)
+                .build()
+            player.seekTo(currentPos)
+            player.prepare()
+            player.play()
+            schedulePlayheadStallWatch(currentPos)
+            return
+        }
+        stallRecoveryAttempts = 0
+        val currentRes = currentResolved
+        val nextBackup = currentRes?.backupUrls?.firstOrNull { it !in triedBackupUrls }
+        if (currentRes != null && nextBackup != null) {
+            triedBackupUrls += nextBackup
+            currentResolved = currentRes.copy(url = nextBackup)
+            android.util.Log.w("KugouPlayer", "playhead stalled again; failing over to backup CDN")
+            val item = MediaItem.Builder()
+                .setUri(Uri.parse(nextBackup))
+                .setMediaId(extractTrackHash(entry.track))
+                .setTag(entry.id)
+                .build()
+            player.setMediaItem(item, currentPos)
+            player.prepare()
+            player.playWhenReady = true
+            schedulePrepareTimeout(loadEpoch)
+            schedulePlayheadStallWatch(currentPos)
+        } else if (!currentTrackRetried) {
+            currentTrackRetried = true
+            removeUrlCacheForHash(extractTrackHash(entry.track))
+            android.util.Log.w("KugouPlayer", "playhead stalled again; reloading track")
+            loadCurrentTrack(startAtPositionMs = currentPos, autoPlay = true, isRetry = true)
+        }
     }
 
     private fun cancelPreResolve() {
@@ -979,6 +1068,7 @@ internal class KugouAudioPlayer(
         if (!isRetry) currentTrackRetried = false
         if (!fromAutoAdvance && !isRetry) consecutiveAutoSkipFailures = 0
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
@@ -1094,7 +1184,15 @@ internal class KugouAudioPlayer(
             val player = exoPlayer
             if (player != null && player.mediaItemCount > 0 && phase !in setOf("fatal-error", "recoverable-error", "ended")) {
                 cancelIdleRelease()
-                recordPositionMs(player.currentPosition)
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                recordPositionMs(pos)
+                if (player.playbackState == Player.STATE_IDLE) {
+                    player.prepare()
+                } else if (player.playbackState == Player.STATE_READY && !player.isPlaying && player.playWhenReady) {
+                    // Flush stalled AudioSink / stream position so tapping Play actually resumes.
+                    player.seekTo(pos)
+                    player.prepare()
+                }
                 phase = if (player.playbackState == Player.STATE_READY) {
                     isPlaying = true
                     "playing"
@@ -1102,6 +1200,7 @@ internal class KugouAudioPlayer(
                     "buffering"
                 }
                 player.play()
+                schedulePlayheadStallWatch(pos)
                 emitSnapshot()
             } else if (currentIndex in entries.indices) {
                 cancelIdleRelease()
@@ -1124,9 +1223,13 @@ internal class KugouAudioPlayer(
         runOnMainSync {
             val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs
             recordPositionMs(pos)
-            exoPlayer?.playWhenReady = false
+            exoPlayer?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+            }
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
+            cancelPlayheadStallWatch()
             cancelPreResolve()
             clearPrepareTimeout()
             scheduleIdleRelease()
@@ -1149,6 +1252,7 @@ internal class KugouAudioPlayer(
         phase = "stopped"
         recordPositionMs(0L)
         resolveJob?.cancel()
+        cancelPlayheadStallWatch()
         cancelPreResolve()
         clearPrepareTimeout()
         preQueuedEntryId = null
@@ -1159,12 +1263,51 @@ internal class KugouAudioPlayer(
         runOnMainSync {
             mainHandler.removeCallbacks(progressTick)
             mainHandler.removeCallbacks(bgCalibrationTick)
-            exoPlayer?.stop()
-            exoPlayer?.clearMediaItems()
+            exoPlayer?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+                p.stop()
+                p.clearMediaItems()
+            }
             scheduleIdleRelease()
             emitSnapshot()
         }
         return snapshot()
+    }
+
+    /** Synchronously silences and releases ExoPlayer when the task is swiped away. */
+    fun stopImmediatelyForTaskRemoval() {
+        val currentPos = currentPositionOrNull() ?: positionMs
+        if (entries.isNotEmpty() && currentIndex in entries.indices) {
+            persistPlaybackState(currentPos)
+        }
+        playWhenReady = false
+        isPlaying = false
+        phase = "stopped"
+        resolveJob?.cancel()
+        cancelPlayheadStallWatch()
+        cancelPreResolve()
+        clearPrepareTimeout()
+        preQueuedEntryId = null
+        preQueuedResolved = null
+        loadEpoch++
+        flushStatsSession(completed = false)
+        scrobbler.onStop()
+        runOnMainSync {
+            mainHandler.removeCallbacks(progressTick)
+            mainHandler.removeCallbacks(bgCalibrationTick)
+            mainHandler.removeCallbacks(idleReleaseTick)
+            exoPlayer?.let { p ->
+                runCatching { p.volume = 0f }
+                runCatching { p.playWhenReady = false }
+                runCatching { p.pause() }
+                runCatching { p.stop() }
+                runCatching { p.clearMediaItems() }
+                runCatching { p.release() }
+            }
+            exoPlayer = null
+            emitSnapshot()
+        }
     }
 
     fun next(): JSONObject {
@@ -1544,5 +1687,6 @@ internal class KugouAudioPlayer(
         private const val URL_CACHE_MAX_ENTRIES = 32
         private const val NEGATIVE_CACHE_TTL_MS = 2 * 60_000L
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
+        private const val STALL_WATCH_DELAY_MS = 2_500L
     }
 }

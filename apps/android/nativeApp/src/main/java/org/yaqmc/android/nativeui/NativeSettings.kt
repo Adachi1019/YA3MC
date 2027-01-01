@@ -114,6 +114,14 @@ internal fun Settings(model: NativeViewModel) {
                 NativeSettingsDivider()
                 NativeSettingRow(stringResource(R.string.native_lyric_settings), tag = "settings-lyrics") { model.navigate(NativeRoute("lyric-settings")) }
                 NativeSettingsDivider()
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val desktopSummary = when {
+                    !preferences.desktopLyrics.enabled -> stringResource(R.string.native_desktop_lyrics_summary_off)
+                    !org.yaqmc.android.lyrics.DesktopLyricsController.hasOverlayPermission(context) -> stringResource(R.string.native_desktop_lyrics_summary_permission)
+                    else -> stringResource(R.string.native_desktop_lyrics_summary_on)
+                }
+                NativeSettingRow(stringResource(R.string.native_desktop_lyrics), desktopSummary, tag = "settings-desktop-lyrics") { model.navigate(NativeRoute("desktop-lyrics-settings")) }
+                NativeSettingsDivider()
                 val rearSummary = when {
                     rearStatus.projecting -> stringResource(R.string.native_rear_display_projecting)
                     rearStatus.hasRearDisplay -> stringResource(R.string.native_rear_display_ready, rearStatus.widthPx, rearStatus.heightPx)

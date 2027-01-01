@@ -1294,6 +1294,8 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
     fun setLanguage(value: String) = preferenceStore.setLanguage(value)
     fun setAllowConcurrentPlayback(value: Boolean) = preferenceStore.setAllowConcurrentPlayback(value)
     fun setLyriconEnabled(value: Boolean) = preferenceStore.setLyriconEnabled(value)
+    fun setDesktopLyrics(value: DesktopLyricsPreferences) = preferenceStore.setDesktopLyrics(value)
+    fun reloadDesktopLyricsFromStorage() = preferenceStore.reloadDesktopLyricsFromStorage()
     fun setLyrics(value: NativeLyricPreferences) = preferenceStore.setLyrics(value)
     fun setAppearance(value: NativeAppearancePreferences) = preferenceStore.setAppearance(value)
     fun setLyricPresets(value: NativeLyricPresetPreferences) = preferenceStore.setLyricPresets(value)
@@ -1966,6 +1968,48 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
                 _message.value = NativeText(R.string.native_stats_import_failed)
             } finally {
                 _statistics.value = _statistics.value.copy(exporting = null)
+            }
+        }
+    }
+
+    fun compactStatistics(context: Context) {
+        if (_statistics.value.clearing || _statistics.value.exporting != null) return
+        _statistics.value = _statistics.value.copy(exporting = "compact")
+        viewModelScope.launch {
+            try {
+                val (dbResult, localPair) = withContext(Dispatchers.IO) {
+                    val db = org.yaqmc.android.core.LocalDatabaseCompactor.compactNow(context)
+                    val local = org.yaqmc.android.netease.NeteaseRuntime.let {
+                        it.ensureInitialized(context)
+                        it.localStats.compactNow()
+                    }
+                    db to local
+                }
+                val totalBefore = dbResult.beforeBytes + localPair.first
+                val totalAfter = dbResult.afterBytes + localPair.second
+                val totalSaved = (totalBefore - totalAfter).coerceAtLeast(0L)
+                _statistics.value = _statistics.value.copy(exporting = null)
+                _message.value = when {
+                    dbResult.scheduledOnRestart -> NativeText(
+                        R.string.native_stats_compact_deferred,
+                        readableBytes(totalSaved),
+                    )
+                    totalSaved > 0L -> NativeText(
+                        R.string.native_stats_compact_done,
+                        readableBytes(totalSaved),
+                        readableBytes(totalAfter),
+                    )
+                    else -> NativeText(
+                        R.string.native_stats_compact_already_small,
+                        readableBytes(totalAfter),
+                    )
+                }
+                loadStatistics(quiet = true)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _statistics.value = _statistics.value.copy(exporting = null)
+                _message.value = NativeText(R.string.native_action_failed)
             }
         }
     }

@@ -353,6 +353,7 @@ private fun NativeShell(model: NativeViewModel, login: (String) -> Unit, share: 
                                 "about" -> NativeAbout(model)
                                 "lyric-settings" -> NativeLyricSettings(preferences.lyrics, model::setLyrics) { model.navigate(NativeRoute("lyric-presets")) }
                                 "lyric-presets" -> NativeLyricPresets(preferences.lyricPresets, model::setLyricPresets)
+                                "desktop-lyrics-settings" -> NativeDesktopLyricsSettings(model)
                                 "rear-display-settings" -> NativeRearSettings(model)
                                 "appearance-settings" -> NativeAppearanceSettings(preferences.appearance, dark, model::setAppearance,
                                     { model.setAppearance(NativeAppearancePreferences()); model.setTheme("system") }, model::notify,
