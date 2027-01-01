@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.lyrics.DesktopLyricsController
 
 @OptIn(UnstableApi::class)
 class ExoAudioBackend(context: Context) {
@@ -246,6 +247,7 @@ class ExoAudioBackend(context: Context) {
                 if (epoch != loadEpoch.get()) return
                 isPlaying = playing
                 currentPositionMs = exoPlayer.currentPosition
+                DesktopLyricsController.onPlaybackStateChanged(playing)
                 reportState()
                 mainHandler.removeCallbacks(progressUpdater)
                 mainHandler.removeCallbacks(bgCalibrationUpdater)
@@ -539,6 +541,7 @@ class ExoAudioBackend(context: Context) {
             if (epoch != loadEpoch.get()) return@post
             exoPlayer.seekTo(positionMs)
             currentPositionMs = positionMs
+            DesktopLyricsController.onSeek(positionMs)
             if (isPlaying && CoreManager.isUiVisible) {
                 mainHandler.removeCallbacks(progressUpdater)
                 mainHandler.postDelayed(progressUpdater, FIRST_BEAT_CALIBRATION_MS)

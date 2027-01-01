@@ -16,7 +16,7 @@ internal data class DesktopLyricsPreferences(
         textColor = if (validNativeHex(textColor)) nativeHex(textColor) else "#FFFFFF",
         backgroundAlpha = backgroundAlpha.finiteOr(0.25f).coerceIn(0f, 0.85f),
         positionXPercent = positionXPercent.finiteOr(50f).coerceIn(0f, 100f),
-        positionYPercent = positionYPercent.finiteOr(12f).coerceIn(0f, 100f),
+        positionYPercent = positionYPercent.finiteOr(6f).coerceIn(0f, 100f),
         fontSizeSp = fontSizeSp.finiteOr(18f).coerceIn(13f, 34f),
     )
 

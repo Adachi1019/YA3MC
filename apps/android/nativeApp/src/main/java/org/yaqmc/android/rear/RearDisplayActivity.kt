@@ -333,8 +333,13 @@ private fun RearDisplayScreen(
     val prefs by RearDisplayPreferences.state.collectAsState()
 
     val isPlaying = player.playing && player.phase == "playing"
-    LaunchedEffect(prefs.keepScreenOn, isPlaying) {
-        onPlaybackPowerStateChanged(prefs.keepScreenOn && isPlaying, isPlaying)
+    var openedGraceActive by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(45_000L)
+        openedGraceActive = false
+    }
+    LaunchedEffect(prefs.keepScreenOn, isPlaying, openedGraceActive) {
+        onPlaybackPowerStateChanged(prefs.keepScreenOn && (isPlaying || openedGraceActive), isPlaying)
     }
 
     // Vsync-aligned clock throttled to ~30 fps for highlight/progress draws while paused state

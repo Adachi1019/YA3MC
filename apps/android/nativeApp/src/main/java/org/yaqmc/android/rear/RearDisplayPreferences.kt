@@ -10,9 +10,10 @@ internal data class RearDisplayPrefs(
     val showTranslation: Boolean = true,
     val keepScreenOn: Boolean = true,
     val stayOnAfterMainScreenOff: Boolean = true,
-    val suppressOfficialSubscreen: Boolean = true,
+    val suppressOfficialSubscreen: Boolean = false,
     val hideFromRecents: Boolean = true,
     val autoStartOnPlay: Boolean = false,
+    val officialSubscreenSuppressed: Boolean = false,
 )
 
 internal object RearDisplayPreferences {
@@ -23,6 +24,7 @@ internal object RearDisplayPreferences {
     private const val KEY_SUPPRESS_OFFICIAL = "suppress_official"
     private const val KEY_HIDE_RECENTS = "hide_recents"
     private const val KEY_AUTO_START_ON_PLAY = "auto_start_on_play"
+    private const val KEY_OFFICIAL_SUBSCREEN_SUPPRESSED = "official_subscreen_suppressed"
 
     private val _state = MutableStateFlow(RearDisplayPrefs())
     val state: StateFlow<RearDisplayPrefs> = _state.asStateFlow()
@@ -34,9 +36,10 @@ internal object RearDisplayPreferences {
             showTranslation = prefs.getBoolean(KEY_SHOW_TRANSLATION, true),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
             stayOnAfterMainScreenOff = prefs.getBoolean(KEY_STAY_ON_MAIN_OFF, true),
-            suppressOfficialSubscreen = prefs.getBoolean(KEY_SUPPRESS_OFFICIAL, true),
+            suppressOfficialSubscreen = prefs.getBoolean(KEY_SUPPRESS_OFFICIAL, false),
             hideFromRecents = prefs.getBoolean(KEY_HIDE_RECENTS, true),
             autoStartOnPlay = prefs.getBoolean(KEY_AUTO_START_ON_PLAY, false),
+            officialSubscreenSuppressed = prefs.getBoolean(KEY_OFFICIAL_SUBSCREEN_SUPPRESSED, false),
         )
         loaded = true
         _state.value = value
@@ -44,6 +47,10 @@ internal object RearDisplayPreferences {
     }
 
     fun current(context: Context): RearDisplayPrefs = if (loaded) _state.value else load(context)
+
+    fun setOfficialSubscreenSuppressed(context: Context, suppressed: Boolean) {
+        update(context) { it.copy(officialSubscreenSuppressed = suppressed) }
+    }
 
     fun update(context: Context, transform: (RearDisplayPrefs) -> RearDisplayPrefs): RearDisplayPrefs {
         val next = transform(current(context))
@@ -54,6 +61,7 @@ internal object RearDisplayPreferences {
             putBoolean(KEY_SUPPRESS_OFFICIAL, next.suppressOfficialSubscreen)
             putBoolean(KEY_HIDE_RECENTS, next.hideFromRecents)
             putBoolean(KEY_AUTO_START_ON_PLAY, next.autoStartOnPlay)
+            putBoolean(KEY_OFFICIAL_SUBSCREEN_SUPPRESSED, next.officialSubscreenSuppressed)
         }
         loaded = true
         _state.value = next

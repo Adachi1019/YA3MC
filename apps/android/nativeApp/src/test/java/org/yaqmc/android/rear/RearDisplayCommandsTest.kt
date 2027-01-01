@@ -49,4 +49,19 @@ class RearDisplayCommandsTest {
         // Explicit seek back (> 600 ms) resets cleanly.
         assertEquals(2.0f, tracker.advance(8_000L, 2.0f), 0.001f)
     }
+
+    @Test
+    fun moveTaskPrefersHyperOsMoveStackFirst() {
+        val candidates = RearDisplayCommands.moveTaskCandidates(taskId = 42, displayId = 1)
+        assertEquals("am display move-stack 42 1", candidates.first())
+    }
+
+    @Test
+    fun shouldRestoreOfficialSubscreenOnlyWhenNotProjectingAndSuppressed() {
+        assertTrue(RearDisplayCommands.shouldRestoreOfficialSubscreen(persistedSuppressed = true, inMemorySuppressed = false, projecting = false, isXiaomi = true))
+        assertTrue(RearDisplayCommands.shouldRestoreOfficialSubscreen(persistedSuppressed = false, inMemorySuppressed = true, projecting = false, isXiaomi = true))
+        assertFalse(RearDisplayCommands.shouldRestoreOfficialSubscreen(persistedSuppressed = true, inMemorySuppressed = true, projecting = true, isXiaomi = true))
+        assertFalse(RearDisplayCommands.shouldRestoreOfficialSubscreen(persistedSuppressed = false, inMemorySuppressed = false, projecting = false, isXiaomi = true))
+        assertFalse(RearDisplayCommands.shouldRestoreOfficialSubscreen(persistedSuppressed = true, inMemorySuppressed = true, projecting = false, isXiaomi = false))
+    }
 }

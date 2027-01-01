@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -54,7 +55,17 @@ import org.yaqmc.android.nativeui.text
  * - Immediately torn down when playback stops or the app is swiped away from recents.
  */
 internal object DesktopLyricsController : CoreManager.Callback {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private const val DESKTOP_LYRIC_LEAD_MS = 120L
+    private const val FIRST_BEAT_CALIBRATION_MS = 180L
+    private const val MIN_LINE_WAIT_MS = 8L
+    private const val MAX_LINE_WAIT_MS = 1_500L
+    private const val OFFLOAD_QUANTIZE_EXTRAPOLATE_MS = 250L
+
+    private val mainHandler: Handler = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Handler.createAsync(Looper.getMainLooper())
+    } else {
+        Handler(Looper.getMainLooper())
+    }
     private val lyricsRequestSerial = AtomicLong(0L)
 
     @Volatile private var appContext: Context? = null
@@ -67,9 +78,10 @@ internal object DesktopLyricsController : CoreManager.Callback {
     private var screenOn = true
     private var previewModeActive = false
 
-    private var desktopPrefs = DesktopLyricsPreferences()
-    private var lyricPrefs = NativeLyricPreferences()
+    @Volatile private var desktopPrefs = DesktopLyricsPreferences()
+    @Volatile private var lyricPrefs = NativeLyricPreferences()
 
+    private var rootView: FrameLayout? = null
     private var containerView: LinearLayout? = null
     private var primaryLineView: TextView? = null
     private var translationLineView: TextView? = null
@@ -89,6 +101,9 @@ internal object DesktopLyricsController : CoreManager.Callback {
     private var isStopped = true
     private var lastAnchorPosMs = 0L
     private var lastAnchorElapsedMs = 0L
+    private var lastLiveSampleMs = -1L
+    private var lastLiveSampleElapsedMs = 0L
+    private var needsBeatCalibration = false
     private var lastEngine = ""
     private var lastSnapshotEngine = ""
     private var lastSnapshotGeneration = -1L
@@ -114,8 +129,9 @@ internal object DesktopLyricsController : CoreManager.Callback {
     }
 
     private val lineTick = Runnable {
-        updateDisplayedLyricLine()
-        scheduleNextLineTick()
+        val pos = currentPlaybackPositionMs()
+        updateDisplayedLyricLine(positionOverrideMs = pos)
+        scheduleNextLineTick(positionOverrideMs = pos)
     }
 
     fun attach(context: Context, prefs: SharedPreferences) {
@@ -127,7 +143,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
         screenOn = powerManager?.isInteractive ?: true
         desktopPrefs = DesktopLyricsPreferences.decode(prefs.getString(NativePreferenceStore.DESKTOP_LYRICS, null))
         lyricPrefs = NativeLyricPreferences.decode(prefs.getString("lyrics", null))
-        syncAttachmentState()
+        runOnMainNow { syncAttachmentState() }
     }
 
     private fun runOnMainNow(block: () -> Unit) {
@@ -145,9 +161,9 @@ internal object DesktopLyricsController : CoreManager.Callback {
             return
         }
         val prefs = preferences ?: return
-        desktopPrefs = DesktopLyricsPreferences.decode(prefs.getString(NativePreferenceStore.DESKTOP_LYRICS, null))
-        lyricPrefs = NativeLyricPreferences.decode(prefs.getString("lyrics", null))
         runOnMainNow {
+            desktopPrefs = DesktopLyricsPreferences.decode(prefs.getString(NativePreferenceStore.DESKTOP_LYRICS, null))
+            lyricPrefs = NativeLyricPreferences.decode(prefs.getString("lyrics", null))
             syncAttachmentState()
             applyStyleAndPosition()
             refreshOverlayAndSchedule()
@@ -171,12 +187,14 @@ internal object DesktopLyricsController : CoreManager.Callback {
 
     /** Immediately hides the overlay and detaches callbacks (used on task removal / stop). */
     fun release() {
-        mainHandler.removeCallbacks(lineTick)
-        detachScreenReceiver()
-        detachCore()
-        removeOverlayView()
-        resetTrackState()
-        previewModeActive = false
+        runOnMainNow {
+            mainHandler.removeCallbacks(lineTick)
+            detachScreenReceiver()
+            detachCore()
+            removeOverlayView()
+            resetTrackState()
+            previewModeActive = false
+        }
     }
 
     /** Hides overlay on stop without unregistering preferences so restarting play re-shows it. */
@@ -184,12 +202,57 @@ internal object DesktopLyricsController : CoreManager.Callback {
         val block = Runnable {
             isPlaying = false
             isStopped = true
+            needsBeatCalibration = false
+            resetLiveClock()
             mainHandler.removeCallbacks(lineTick)
             if (!previewModeActive) {
                 removeOverlayView()
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) block.run() else mainHandler.postAtFrontOfQueue(block)
+    }
+
+    /** Direct zero-IPC hook called by all 3 audio engines right after a seek. */
+    fun onSeek(positionMs: Long) {
+        if (!desktopPrefs.enabled) return
+        val clamped = positionMs.coerceAtLeast(0L)
+        runOnMainNow {
+            if (!desktopPrefs.enabled || !viewAdded) return@runOnMainNow
+            lastAnchorPosMs = clamped
+            lastAnchorElapsedMs = SystemClock.elapsedRealtime()
+            resetLiveClock()
+            lastSyncedLineText = ""
+            lastSyncedTranslationText = ""
+            needsBeatCalibration = isPlaying
+            val seekPos = (clamped + lyricPrefs.timingOffsetMs).coerceAtLeast(0L)
+            updateDisplayedLyricLine(positionOverrideMs = seekPos)
+            scheduleNextLineTick(positionOverrideMs = seekPos)
+        }
+    }
+
+    /** Direct zero-IPC hook called by all 3 audio engines when `ExoPlayer.onIsPlayingChanged` fires. */
+    fun onPlaybackStateChanged(playing: Boolean) {
+        if (!desktopPrefs.enabled) return
+        runOnMainNow {
+            if (!desktopPrefs.enabled) return@runOnMainNow
+            val changed = isPlaying != playing
+            isPlaying = playing
+            if (playing) isStopped = false
+            resetLiveClock()
+            if (playing) {
+                needsBeatCalibration = true
+            } else {
+                needsBeatCalibration = false
+            }
+            if (changed || playing) {
+                refreshOverlayAndSchedule(forceStyle = false)
+            }
+        }
+    }
+
+    private fun resetLiveClock() {
+        lastLiveSampleMs = -1L
+        lastLiveSampleElapsedMs = 0L
     }
 
     private fun syncAttachmentState() {
@@ -301,12 +364,17 @@ internal object DesktopLyricsController : CoreManager.Callback {
         val key = trackKey(track)
         val stateChanged = (prevPlaying != isPlaying) || (prevStopped != isStopped)
         if (key != activeTrackKey) {
+            resetLiveClock()
+            needsBeatCalibration = isPlaying
             beginTrack(key, track)
             refreshOverlayAndSchedule(forceStyle = false)
         } else if (stateChanged) {
+            resetLiveClock()
+            needsBeatCalibration = isPlaying
             refreshOverlayAndSchedule(forceStyle = false)
         } else if (viewAdded && isPlaying && screenOn) {
             // Steady-state snapshot (e.g. 20s anchor sync): update lyric line only if drifted, zero relayout IPC.
+            resetLiveClock()
             updateDisplayedLyricLine()
             scheduleNextLineTick()
         }
@@ -364,6 +432,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
                                 if (serial == lyricsRequestSerial.get()) {
                                     activeLyrics = parsed
                                     activeLyricsHasTranslation = parsed.lines.any { it.translation.isNotBlank() }
+                                    needsBeatCalibration = isPlaying
                                     refreshOverlayAndSchedule(forceStyle = false)
                                 }
                             }
@@ -384,6 +453,8 @@ internal object DesktopLyricsController : CoreManager.Callback {
         lastSyncedTranslationText = ""
         isPlaying = false
         isStopped = true
+        needsBeatCalibration = false
+        resetLiveClock()
         lastSnapshotEngine = ""
         lastSnapshotGeneration = -1L
         lastSnapshotRevision = -1L
@@ -394,12 +465,30 @@ internal object DesktopLyricsController : CoreManager.Callback {
     }
 
     private fun currentPlaybackPositionMs(): Long {
+        val nowElapsed = SystemClock.elapsedRealtime()
         val live = when (lastEngine) {
             "netease", "kugou" -> CoreManager.externalPositionProvider?.invoke()
             else -> CoreManager.audioBackend?.currentPositionForUiMs()
         }
-        val base = live ?: if (isPlaying && lastAnchorElapsedMs > 0L) {
-            lastAnchorPosMs + (SystemClock.elapsedRealtime() - lastAnchorElapsedMs).coerceAtLeast(0L)
+        val base = if (live != null) {
+            if (isPlaying) {
+                val prev = lastLiveSampleMs
+                val dt = (nowElapsed - lastLiveSampleElapsedMs).coerceAtLeast(0L)
+                if (prev >= 0L && live == prev && dt in 1L..OFFLOAD_QUANTIZE_EXTRAPOLATE_MS) {
+                    // Smooth over brief AudioOffload / AudioTrack.getTimestamp() step quantization.
+                    prev + dt
+                } else {
+                    lastLiveSampleMs = live
+                    lastLiveSampleElapsedMs = nowElapsed
+                    live
+                }
+            } else {
+                lastLiveSampleMs = live
+                lastLiveSampleElapsedMs = nowElapsed
+                live
+            }
+        } else if (isPlaying && lastAnchorElapsedMs > 0L) {
+            lastAnchorPosMs + (nowElapsed - lastAnchorElapsedMs).coerceAtLeast(0L)
         } else {
             lastAnchorPosMs
         }
@@ -424,7 +513,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
         scheduleNextLineTick()
     }
 
-    private fun updateDisplayedLyricLine() {
+    private fun updateDisplayedLyricLine(positionOverrideMs: Long? = null) {
         val primaryView = primaryLineView ?: return
         val translationView = translationLineView ?: return
 
@@ -435,8 +524,8 @@ internal object DesktopLyricsController : CoreManager.Callback {
             primaryText = "♪ 桌面歌词预览 · 拖动调整位置"
             translationText = if (desktopPrefs.showTranslation) "Desktop Lyrics Preview" else ""
         } else if (lyrics != null && lyrics.synchronized && lyrics.lines.isNotEmpty()) {
-            val pos = currentPlaybackPositionMs()
-            val idx = lyrics.activeIndex(pos)
+            val pos = positionOverrideMs ?: currentPlaybackPositionMs()
+            val idx = lyrics.activeIndex(pos, adjustment = DESKTOP_LYRIC_LEAD_MS)
             val line = if (idx >= 0) lyrics.lines[idx] else null
             if (line != null && line.text.isNotBlank()) {
                 primaryText = line.text
@@ -474,16 +563,16 @@ internal object DesktopLyricsController : CoreManager.Callback {
         }
     }
 
-    private fun scheduleNextLineTick() {
+    private fun scheduleNextLineTick(positionOverrideMs: Long? = null) {
         mainHandler.removeCallbacks(lineTick)
         if (!viewAdded || !isPlaying || !screenOn) return
         val lyrics = activeLyrics ?: return
         if (!lyrics.synchronized || lyrics.lines.isEmpty()) return
-        val pos = currentPlaybackPositionMs()
-        val adjustedTime = lyrics.time(pos)
+        val pos = positionOverrideMs ?: currentPlaybackPositionMs()
+        val adjustedTime = lyrics.time(pos, adjustment = DESKTOP_LYRIC_LEAD_MS)
         var nextBoundary = Long.MAX_VALUE
         if (lyrics.synchronized && lyrics.lines.isNotEmpty()) {
-            val idx = lyrics.activeIndex(pos)
+            val idx = lyrics.activeIndex(pos, adjustment = DESKTOP_LYRIC_LEAD_MS)
             val line = if (idx >= 0) lyrics.lines[idx] else null
             // Find the true minimum upcoming line start (handles unsorted/duplicate timestamps).
             for (i in lyrics.lines.indices) {
@@ -499,19 +588,24 @@ internal object DesktopLyricsController : CoreManager.Callback {
                 }
             }
         }
-        val delayMs = if (nextBoundary == Long.MAX_VALUE) {
-            2_000L
+        val rawDelayMs = if (nextBoundary == Long.MAX_VALUE) {
+            MAX_LINE_WAIT_MS
         } else {
-            // Wake right on the exact line timestamp (+2ms) with a 16ms jitter-retry floor.
-            // Still strictly 1 wakeup per lyric line (zero continuous polling, ~0.0% CPU).
-            (nextBoundary - adjustedTime + 2L).coerceIn(16L, 10_000L)
+            // Wake cleanly on the exact anticipated timestamp (zero polling, async handler).
+            (nextBoundary - adjustedTime).coerceIn(MIN_LINE_WAIT_MS, MAX_LINE_WAIT_MS)
+        }
+        val delayMs = if (needsBeatCalibration) {
+            needsBeatCalibration = false
+            minOf(rawDelayMs, FIRST_BEAT_CALIBRATION_MS)
+        } else {
+            rawDelayMs
         }
         mainHandler.postDelayed(lineTick, delayMs)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensureOverlayView(context: Context) {
-        if (viewAdded && containerView != null) return
+        if (viewAdded && rootView != null && containerView != null) return
         val wm = windowManager ?: return
         val density = context.resources.displayMetrics.density
         val padH = (16f * density).roundToInt()
@@ -539,7 +633,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
             visibility = View.GONE
             setPadding(0, (2f * density).roundToInt(), 0, 0)
         }
-        val container = LinearLayout(context).apply {
+        val pill = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = bg
@@ -551,6 +645,15 @@ internal object DesktopLyricsController : CoreManager.Callback {
             addView(sub, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        // Transparent outer host lets locked mode stay fixed-width (zero WindowManager Binder IPC
+        // on every line change) while the inner pill still hugs the lyric text tightly.
+        val root = FrameLayout(context).apply {
+            addView(pill, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
             ))
         }
 
@@ -568,7 +671,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
         var downRawY = 0f
         var startX = 0
         var startY = 0
-        container.setOnTouchListener { v, event ->
+        root.setOnTouchListener { v, event ->
             if (desktopPrefs.locked) return@setOnTouchListener false
             val lp = layoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
@@ -591,7 +694,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
                     val nextY = (startY + (event.rawY - downRawY).roundToInt()).coerceIn(minY, maxY)
                     lp.x = nextX
                     lp.y = nextY
-                    runCatching { wm.updateViewLayout(container, lp) }
+                    runCatching { wm.updateViewLayout(root, lp) }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -611,23 +714,25 @@ internal object DesktopLyricsController : CoreManager.Callback {
             }
         }
 
-        container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (!dragging && ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop))) {
                 applyPositionOnly()
             }
         }
 
-        containerView = container
+        rootView = root
+        containerView = pill
         primaryLineView = primary
         translationLineView = sub
         layoutParams = params
 
         runCatching {
-            wm.addView(container, params)
+            wm.addView(root, params)
             viewAdded = true
             applyStyleAndPosition()
         }.onFailure {
             viewAdded = false
+            rootView = null
             containerView = null
             primaryLineView = null
             translationLineView = null
@@ -636,6 +741,7 @@ internal object DesktopLyricsController : CoreManager.Callback {
     }
 
     private fun applyStyleAndPosition() {
+        val root = rootView ?: return
         val container = containerView ?: return
         val primary = primaryLineView ?: return
         val sub = translationLineView ?: return
@@ -688,7 +794,22 @@ internal object DesktopLyricsController : CoreManager.Callback {
         }
         params.flags = buildWindowFlags(desktopPrefs.locked)
         val (screenW, screenH) = screenDimensions(ctx)
-        val useFixedWidth = desktopPrefs.locked && desktopPrefs.backgroundAlpha <= 0.01f
+        // Locked mode keeps the transparent outer window fixed-width for BOTH transparent and pill
+        // modes so line-length changes NEVER incur a cross-process WindowManager.updateViewLayout() IPC.
+        val useFixedWidth = desktopPrefs.locked
+        val horizGravity = when {
+            !useFixedWidth -> Gravity.CENTER_HORIZONTAL
+            desktopPrefs.positionXPercent < 33f -> Gravity.START
+            desktopPrefs.positionXPercent > 67f -> Gravity.END
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+        (container.layoutParams as? FrameLayout.LayoutParams)?.let { flp ->
+            flp.gravity = Gravity.CENTER_VERTICAL or horizGravity
+            container.layoutParams = flp
+        }
+        container.gravity = Gravity.CENTER_VERTICAL or horizGravity
+        primary.gravity = horizGravity
+        sub.gravity = horizGravity
         params.width = if (useFixedWidth) maxW else WindowManager.LayoutParams.WRAP_CONTENT
         primary.invalidate()
         sub.invalidate()
@@ -696,8 +817,8 @@ internal object DesktopLyricsController : CoreManager.Callback {
 
         if (!dragging) {
             val (topInset, bottomInset) = safeVerticalInsets(ctx)
-            val estW = if (useFixedWidth) maxW else (container.width.takeIf { it > 0 } ?: (maxW * 0.6f).roundToInt())
-            val estH = container.height.takeIf { it > 0 } ?: (desktopPrefs.fontSizeSp * ctx.resources.displayMetrics.density * 2.2f).roundToInt()
+            val estW = if (useFixedWidth) maxW else (root.width.takeIf { it > 0 } ?: (maxW * 0.6f).roundToInt())
+            val estH = root.height.takeIf { it > 0 } ?: (desktopPrefs.fontSizeSp * ctx.resources.displayMetrics.density * 2.2f).roundToInt()
             val minY = topInset
             val maxY = (screenH - bottomInset - estH).coerceAtLeast(minY)
             params.x = if (useFixedWidth) {
@@ -708,36 +829,37 @@ internal object DesktopLyricsController : CoreManager.Callback {
             params.y = (minY + (maxY - minY) * desktopPrefs.positionYPercent / 100f).roundToInt()
         }
 
-        runCatching { wm.updateViewLayout(container, params) }
+        runCatching { wm.updateViewLayout(root, params) }
     }
 
     private fun applyPositionOnly() {
-        val container = containerView ?: return
+        val root = rootView ?: return
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         val ctx = appContext ?: return
         if (!viewAdded || dragging) return
+        // Locked mode aligns the pill locally inside the fixed-width root with zero Binder IPC.
+        if (desktopPrefs.locked) return
         val (screenW, screenH) = screenDimensions(ctx)
         val (topInset, bottomInset) = safeVerticalInsets(ctx)
         val minY = topInset
-        val maxY = (screenH - bottomInset - container.height).coerceAtLeast(minY)
-        val useFixedWidth = desktopPrefs.locked && desktopPrefs.backgroundAlpha <= 0.01f
-        if (useFixedWidth) {
-            // Fixed-width transparent locked mode never shifts horizontally on line changes.
-            return
-        }
-        params.x = ((screenW - container.width).coerceAtLeast(0) * desktopPrefs.positionXPercent / 100f).roundToInt()
-        params.y = (minY + (maxY - minY) * desktopPrefs.positionYPercent / 100f).roundToInt()
-        runCatching { wm.updateViewLayout(container, params) }
+        val maxY = (screenH - bottomInset - root.height).coerceAtLeast(minY)
+        val nextX = ((screenW - root.width).coerceAtLeast(0) * desktopPrefs.positionXPercent / 100f).roundToInt()
+        val nextY = (minY + (maxY - minY) * desktopPrefs.positionYPercent / 100f).roundToInt()
+        if (nextX == params.x && nextY == params.y) return
+        params.x = nextX
+        params.y = nextY
+        runCatching { wm.updateViewLayout(root, params) }
     }
 
     private fun removeOverlayView() {
-        val container = containerView
+        val root = rootView
         val wm = windowManager
-        if (viewAdded && container != null && wm != null) {
-            runCatching { wm.removeViewImmediate(container) }
+        if (viewAdded && root != null && wm != null) {
+            runCatching { wm.removeViewImmediate(root) }
         }
         viewAdded = false
+        rootView = null
         containerView = null
         primaryLineView = null
         translationLineView = null

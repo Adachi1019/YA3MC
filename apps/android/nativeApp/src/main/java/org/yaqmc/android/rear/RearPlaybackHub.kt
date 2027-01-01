@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.media.shouldAcceptEngineSnapshot
+import org.yaqmc.android.media.shouldAcceptSnapshotRevision
 import org.yaqmc.android.nativeui.Lyrics
 import org.yaqmc.android.nativeui.NativeModels
 import org.yaqmc.android.nativeui.NativePlayback
@@ -35,6 +37,9 @@ internal object RearPlaybackHub : CoreManager.Callback {
     @Volatile private var bridge: NeteaseCoreBridge? = null
     @Volatile private var attached = false
     @Volatile private var lastLyricsKey: Triple<String, String, String>? = null
+    @Volatile private var lastSnapshotEngine: String = ""
+    @Volatile private var lastSnapshotGeneration: Long = -1L
+    @Volatile private var lastSnapshotRevision: Long = -1L
     private var lyricsJob: Job? = null
 
     fun attach(application: Application) {
@@ -77,6 +82,30 @@ internal object RearPlaybackHub : CoreManager.Callback {
     }
 
     private fun acceptSnapshot(value: JSONObject) {
+        val owner = CoreManager.activeEngineOwner
+        if (!shouldAcceptEngineSnapshot(value, owner)) return
+        val engine = when (value.optString("engine")) {
+            "netease" -> "netease"
+            "kugou" -> "kugou"
+            else -> "rust"
+        }
+        val rev = value.optLong("snapshotRevision", -1L)
+        if (!shouldAcceptSnapshotRevision(
+                engine = engine,
+                generation = owner.generation,
+                revision = rev,
+                lastEngine = lastSnapshotEngine,
+                lastGeneration = lastSnapshotGeneration,
+                lastRevision = lastSnapshotRevision,
+            )
+        ) {
+            return
+        }
+        if (rev >= 0L) {
+            lastSnapshotEngine = engine
+            lastSnapshotGeneration = owner.generation
+            lastSnapshotRevision = rev
+        }
         val decoded = NativePlayback.decode(value)
         _player.value = decoded
         val track = decoded.current

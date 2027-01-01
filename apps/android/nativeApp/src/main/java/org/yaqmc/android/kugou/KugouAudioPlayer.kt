@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.lyrics.DesktopLyricsController
 import org.yaqmc.android.media.OptimizedAudioRenderersFactory
 import org.yaqmc.android.media.PlaybackPersistence
 import org.yaqmc.android.netease.NeteaseLocalStats
@@ -557,6 +558,7 @@ internal class KugouAudioPlayer(
                         setStatsPlaying(playing)
                         scrobbler.onPlayingChanged(playing)
                         recordPositionMs(player.currentPosition)
+                        DesktopLyricsController.onPlaybackStateChanged(playing)
                         if (playing) {
                             cancelIdleRelease()
                             clearPrepareTimeout()
@@ -1349,6 +1351,7 @@ internal class KugouAudioPlayer(
         runOnMainSync {
             exoPlayer?.seekTo(target)
             recordPositionMs(target)
+            DesktopLyricsController.onSeek(target)
             if (isPlaying) {
                 schedulePreResolveIfNeeded()
                 if (CoreManager.isUiVisible) {

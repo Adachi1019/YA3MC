@@ -46,5 +46,7 @@ class DesktopLyricsPreferencesTest {
         assertEquals(0f, normalized.positionXPercent)
         assertEquals(100f, normalized.positionYPercent)
         assertEquals(34f, normalized.fontSizeSp)
+        val fallbackY = DesktopLyricsPreferences(positionYPercent = Float.NaN).normalized()
+        assertEquals(6f, fallbackY.positionYPercent)
     }
 }

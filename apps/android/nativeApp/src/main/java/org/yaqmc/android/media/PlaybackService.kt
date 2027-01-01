@@ -26,6 +26,7 @@ import org.yaqmc.android.kugou.KugouRuntime
 import org.yaqmc.android.lyrics.DesktopLyricsController
 import org.yaqmc.android.nativeui.NativePreferenceStore
 import org.yaqmc.android.netease.NeteaseRuntime
+import org.yaqmc.android.rear.RearDisplayController
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -286,6 +287,7 @@ class PlaybackService : MediaSessionService() {
         } else {
             DesktopLyricsController.hideOnStop()
         }
+        runCatching { RearDisplayController.restoreOfficialSubscreenIfNeeded(this, synchronous = fromTaskRemoved) }
         // Immediately silence and tear down every playback engine synchronously with zero IPC lag.
         runCatching { NeteaseRuntime.stopImmediatelyForTaskRemoval() }
         runCatching { KugouRuntime.stopImmediatelyForTaskRemoval() }

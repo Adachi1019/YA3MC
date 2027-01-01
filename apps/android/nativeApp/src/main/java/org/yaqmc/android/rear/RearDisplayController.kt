@@ -68,7 +68,9 @@ internal object RearDisplayController {
             if (!RearDisplayPreferences.current(appCtx).autoStartOnPlay) return
             val playing = runCatching {
                 val obj = JSONObject(json)
-                obj.optBoolean("playing") && obj.optString("phase") == "playing"
+                val isPlaying = obj.optBoolean("isPlaying", obj.optBoolean("playing", false))
+                val state = obj.optString("playbackState", obj.optString("phase", "idle"))
+                isPlaying && state == "playing"
             }.getOrDefault(false)
             val wasPlaying = lastAutoStartPlaying
             lastAutoStartPlaying = playing
@@ -110,12 +112,60 @@ internal object RearDisplayController {
         // Ignore configuration-change recreation so we neither flicker projecting=false nor restore SubScreenLauncher.
         if (activity.isChangingConfigurations) return
         _status.update { it.copy(projecting = false) }
-        if (suppressedOfficialSubscreen) {
+        // Do not race against an active start()/stop() transition that owns the suppress flag.
+        if (_status.value.busy) return
+        val appCtx = activity.applicationContext
+        val wasSuppressed = RearDisplayCommands.shouldRestoreOfficialSubscreen(
+            persistedSuppressed = RearDisplayPreferences.current(appCtx).officialSubscreenSuppressed,
+            inMemorySuppressed = suppressedOfficialSubscreen,
+            projecting = false,
+            isXiaomi = RearDisplayCommands.isXiaomiDevice(),
+        )
+        if (wasSuppressed) {
             val displayId = _status.value.rearDisplayId
             suppressedOfficialSubscreen = false
+            RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, false)
             executor.execute {
                 RearPrivilegedShell.run(RearDisplayCommands.restoreOfficialSubscreenCmd(displayId))
             }
+        }
+    }
+
+    /** Safely re-enables Xiaomi's official rear screen if a prior session left it disabled. */
+    fun restoreOfficialSubscreenIfNeeded(
+        context: Context,
+        force: Boolean = false,
+        synchronous: Boolean = false,
+    ) {
+        val appCtx = context.applicationContext
+        val prefs = RearDisplayPreferences.current(appCtx)
+        val shouldRestore = force || RearDisplayCommands.shouldRestoreOfficialSubscreen(
+            persistedSuppressed = prefs.officialSubscreenSuppressed,
+            inMemorySuppressed = suppressedOfficialSubscreen,
+            projecting = false,
+            isXiaomi = RearDisplayCommands.isXiaomiDevice(),
+        )
+        if (!shouldRestore || !RearDisplayCommands.isXiaomiDevice()) return
+        val displayId = _status.value.rearDisplayId
+        suppressedOfficialSubscreen = false
+        RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, false)
+        val action = Runnable {
+            if (RearPrivilegedShell.activeChannel(forceRefresh = false) != "none") {
+                RearPrivilegedShell.run(RearDisplayCommands.restoreOfficialSubscreenCmd(displayId))
+            }
+        }
+        if (synchronous) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            executor.execute {
+                try {
+                    action.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            runCatching { latch.await(2_500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        } else {
+            executor.execute(action)
         }
     }
 
@@ -151,6 +201,20 @@ internal object RearDisplayController {
                         RearDisplayActivity::class.java.simpleName,
                     ) != null
                 )
+            // Self-heal: if a previous crash/swipe-kill left Xiaomi's official rear launcher disabled
+            // while nothing is projecting, immediately re-enable it so the rear screen never stays black.
+            val persistedSuppressed = RearDisplayPreferences.current(appCtx).officialSubscreenSuppressed
+            if (channel != "none" && RearDisplayCommands.shouldRestoreOfficialSubscreen(
+                    persistedSuppressed = persistedSuppressed,
+                    inMemorySuppressed = suppressedOfficialSubscreen,
+                    projecting = projecting,
+                    isXiaomi = RearDisplayCommands.isXiaomiDevice(),
+                )
+            ) {
+                suppressedOfficialSubscreen = false
+                RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, false)
+                RearPrivilegedShell.run(RearDisplayCommands.restoreOfficialSubscreenCmd(displayId))
+            }
             _status.update { prev ->
                 prev.copy(
                     hasRearDisplay = info != null,
@@ -207,15 +271,19 @@ internal object RearDisplayController {
                 if (ok) {
                     if (prefs.suppressOfficialSubscreen && RearDisplayCommands.isXiaomiDevice()) {
                         suppressedOfficialSubscreen = true
+                        RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, true)
                         RearPrivilegedShell.run(RearDisplayCommands.suppressOfficialSubscreenCmd())
                         // Re-launch once so Activity's turnScreenOn lights the rear panel back up if HyperOS dimmed it.
                         RearPrivilegedShell.run(RearDisplayCommands.directLaunchCmd(displayId, component))
                     }
+                    // Explicitly wake ONLY the rear display so launching while display 1 is asleep never shows black.
+                    RearPrivilegedShell.run(RearDisplayCommands.wakeDisplayCmd(displayId))
                     val msg = if (usedPlaceholder) "已通过迁屏投射到背屏" else "已开启背屏显示"
                     finishOp(true, msg, projecting = true, onResult = onResult)
                 } else {
-                    if (suppressedOfficialSubscreen) {
+                    if (suppressedOfficialSubscreen || RearDisplayPreferences.current(appCtx).officialSubscreenSuppressed) {
                         suppressedOfficialSubscreen = false
+                        RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, false)
                         RearPrivilegedShell.run(RearDisplayCommands.restoreOfficialSubscreenCmd(displayId))
                     }
                     finishOp(false, "背屏启动失败，请确认已授权 Root 或 Shizuku", projecting = false, onResult = onResult)
@@ -274,15 +342,20 @@ internal object RearDisplayController {
             val displayId = _status.value.rearDisplayId
             val component = "${appCtx.packageName}/${RearDisplayActivity::class.java.name}"
             val channel = RearPrivilegedShell.activeChannel(forceRefresh = false)
-            val wasSuppressed = suppressedOfficialSubscreen
+            val wasSuppressed = suppressedOfficialSubscreen ||
+                RearDisplayPreferences.current(appCtx).officialSubscreenSuppressed
             suppressedOfficialSubscreen = false
+            RearDisplayPreferences.setOfficialSubscreenSuppressed(appCtx, false)
 
             // Restore Xiaomi's official rear home screen FIRST before finishing RearDisplayActivity,
             // otherwise any stale task underneath on displayId=1 (e.g. Camera) flashes into focus!
             if (channel != "none") {
-                if (wasSuppressed || RearDisplayCommands.isXiaomiDevice()) {
+                if (wasSuppressed) {
                     RearPrivilegedShell.run(RearDisplayCommands.restoreOfficialSubscreenCmd(displayId))
                     sleepQuietly(180L)
+                } else if (RearDisplayCommands.isXiaomiDevice()) {
+                    RearPrivilegedShell.run(RearDisplayCommands.bringOfficialSubscreenToFrontCmd(displayId))
+                    sleepQuietly(120L)
                 }
                 activeActivityRef?.get()?.let { act ->
                     mainHandler.post { runCatching { act.finish() } }

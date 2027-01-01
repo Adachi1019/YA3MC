@@ -91,6 +91,16 @@ internal object RearDisplayCommands {
     fun restoreOfficialSubscreenCmd(displayId: Int = DEFAULT_REAR_DISPLAY_ID): String =
         "pm enable $OFFICIAL_SUBSCREEN_PACKAGE; pm enable $OFFICIAL_SUBSCREEN_LAUNCHER; am start --display $displayId --activity-reorder-to-front -n $OFFICIAL_SUBSCREEN_LAUNCHER"
 
+    fun bringOfficialSubscreenToFrontCmd(displayId: Int = DEFAULT_REAR_DISPLAY_ID): String =
+        "am start --display $displayId --activity-reorder-to-front -n $OFFICIAL_SUBSCREEN_LAUNCHER"
+
+    fun shouldRestoreOfficialSubscreen(
+        persistedSuppressed: Boolean,
+        inMemorySuppressed: Boolean,
+        projecting: Boolean,
+        isXiaomi: Boolean,
+    ): Boolean = isXiaomi && !projecting && (persistedSuppressed || inMemorySuppressed)
+
     fun captureStackList(): String? = RearPrivilegedShell.capture("am stack list")
 
     fun findTaskOnDisplay(stackList: String?, displayId: Int, componentGrep: String): RearTaskRef? {
@@ -135,15 +145,20 @@ internal object RearDisplayCommands {
         return -1
     }
 
+    internal fun moveTaskCandidates(taskId: Int, displayId: Int): List<String> = listOf(
+        // HyperOS / Android 17 exposes `am display move-stack` (not `am task move-task-to-display`).
+        "am display move-stack $taskId $displayId",
+        "am task move-task-to-display $taskId $displayId",
+        "service call activity_task 50 i32 $taskId i32 $displayId",
+    )
+
     fun moveTaskToDisplay(taskId: Int, displayId: Int): Boolean {
         if (taskId <= 0) return false
-        val candidates = listOf(
-            "am task move-task-to-display $taskId $displayId",
-            "am display move-stack $taskId $displayId",
-            "service call activity_task 50 i32 $taskId i32 $displayId",
-        )
-        for (cmd in candidates) {
-            RearPrivilegedShell.run(cmd)
+        for (cmd in moveTaskCandidates(taskId, displayId)) {
+            val out = RearPrivilegedShell.capture(cmd)
+            if (out != null && out.contains("unknown command", ignoreCase = true)) {
+                continue
+            }
             if (waitUntil { findDisplayIdForTask(captureStackList(), taskId) == displayId }) {
                 Log.i(TAG, "moveTaskToDisplay ok: $cmd")
                 return true

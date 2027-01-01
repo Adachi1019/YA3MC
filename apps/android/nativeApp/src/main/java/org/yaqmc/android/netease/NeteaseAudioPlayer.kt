@@ -28,6 +28,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.yaqmc.android.core.CoreManager
+import org.yaqmc.android.lyrics.DesktopLyricsController
 import org.yaqmc.android.media.PlaybackPersistence
 
 /**
@@ -484,6 +485,7 @@ internal class NeteaseAudioPlayer(
                         scrobbler.onPlayingChanged(playing)
                         setStatsPlaying(playing)
                         recordPositionMs(player.currentPosition)
+                        DesktopLyricsController.onPlaybackStateChanged(playing)
                         if (playing) {
                             cancelIdleRelease()
                             clearPrepareTimeout()
@@ -843,6 +845,7 @@ internal class NeteaseAudioPlayer(
         runOnMainSync {
             exoPlayer?.seekTo(target)
             recordPositionMs(target)
+            DesktopLyricsController.onSeek(target)
             if (isPlaying) {
                 schedulePreResolveIfNeeded()
                 if (CoreManager.isUiVisible) {

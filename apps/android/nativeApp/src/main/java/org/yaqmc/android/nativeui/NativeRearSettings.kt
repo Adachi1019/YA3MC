@@ -193,6 +193,9 @@ internal fun NativeRearSettings(model: NativeViewModel) {
                     checked = prefs.suppressOfficialSubscreen,
                     onCheckedChange = { enabled ->
                         RearDisplayPreferences.update(context) { it.copy(suppressOfficialSubscreen = enabled) }
+                        if (!enabled) {
+                            RearDisplayController.restoreOfficialSubscreenIfNeeded(context, force = true)
+                        }
                     },
                     tag = "rear-opt-suppress",
                 )

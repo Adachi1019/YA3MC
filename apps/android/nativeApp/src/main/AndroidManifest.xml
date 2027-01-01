@@ -47,7 +47,7 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:hardwareAccelerated="true">
-            <meta-data android:name="miui.rear.policy" android:value="miui" />
+            <meta-data android:name="miui.rear.policy" android:value="1" />
         </activity>
         <receiver android:name=".rear.RearDisplayControlReceiver" android:exported="true">
             <intent-filter>
