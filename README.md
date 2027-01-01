@@ -15,10 +15,10 @@
 
 前往 **[Releases 最新版本](https://github.com/mankebi290/YA3MC/releases/latest)** 下载安装包：
 
-- **安装包**：`YA3MC-v0.2.9-arm64-v8a.apk`（`14.89 MB`，R8 优化版）
+- **安装包**：`YA3MC-v0.2.10-arm64-v8a.apk`（`14.89 MB`，R8 优化版）
 - **应用包名**：`org.ya3mc.android`（可与原版 `org.yaqmc.android` 共存；源码与 JNI 命名空间保留 `org.yaqmc.android`）
 - **系统要求**：Android 8.0（API 26）及以上，ARM64（`arm64-v8a`）
-- **SHA-256**：`cbe9870046dfe98ac5548d79359faa62c7efadf955695db2264698858f0631fa`
+- **SHA-256**：`878f39b784d7c665857a0f7b266ec377a81cf603dbe38d51f45d66ef27498e2a`
 
 > 提示：由于不含上游维护者正式签名私钥，本仓库发布的安装包使用本地调试签名构建并开启完整 R8 优化与资源压缩；同一套签名后续可直接覆盖升级并保留数据。
 
