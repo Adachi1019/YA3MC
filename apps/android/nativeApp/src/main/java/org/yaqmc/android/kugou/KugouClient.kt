@@ -1571,7 +1571,7 @@ internal class KugouClient(
             items.put(mapped)
         }
         val total = data.optInt("count", items.length())
-        val hasMore = page * pageSize < total && items.length() > 0
+        val hasMore = ((page - 1) * pageSize + items.length()) < total && items.length() > 0
         val nextCursor = if (hasMore) (page + 1).toString() else ""
         val isFavList = listId == session.getFavoriteListId()
         val summary = JSONObject(summaryHint?.toString() ?: "{}").apply {
@@ -1637,7 +1637,7 @@ internal class KugouClient(
         }
         favoriteHashes = nextFavs
         val total = data.optInt("count", items.length())
-        val hasMore = page * pageSize < total && items.length() > 0
+        val hasMore = ((page - 1) * pageSize + items.length()) < total && items.length() > 0
         return JSONObject()
             .put("items", items)
             .put("total", total)

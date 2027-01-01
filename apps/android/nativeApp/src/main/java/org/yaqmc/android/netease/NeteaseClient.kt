@@ -564,7 +564,7 @@ internal class NeteaseClient(
     suspend fun playlistDetail(id: String, cursor: String? = null, limit: Int = 50): JSONObject {
         val now = System.currentTimeMillis()
         val cached = if (cursor != null) {
-            playlistDetailCache[id]?.takeIf { it.authRevision == authRevision && now - it.fetchedAtMs < 15_000L }
+            playlistDetailCache[id]?.takeIf { it.authRevision == authRevision && now - it.fetchedAtMs < 120_000L }
         } else {
             null
         }
@@ -598,7 +598,7 @@ internal class NeteaseClient(
             rawTracks = loadedTracks
             allIds = parsedIds
             if (allIds.isNotEmpty() || rawTracks.length() > 0) {
-                if (playlistDetailCache.size > 8) playlistDetailCache.clear()
+                if (playlistDetailCache.size > 16) playlistDetailCache.clear()
                 playlistDetailCache[id] = CachedPlaylistDetail(id, authRevision, now, pl, rawTracks, allIds)
             }
         }
@@ -799,7 +799,7 @@ internal class NeteaseClient(
             likedPlaylistId
         } else {
             runCatching {
-                val body = api("/api/user/playlist", JSONObject().put("uid", info.userId).put("limit", 30).put("offset", 0))
+                val body = api("/api/user/playlist", JSONObject().put("uid", info.userId).put("limit", 200).put("offset", 0))
                 val raw = body.optJSONArray("playlist") ?: body.optJSONArray("playlists") ?: JSONArray()
                 var found = ""
                 for (i in 0 until raw.length()) {

@@ -12,8 +12,9 @@ internal class NativeCatalogRepository(private val request: suspend (String, JSO
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         var number = 1
+        val pageLimit = if (target.providerId == "netease") 200 else 50
         do {
-            val page = load(target, false, number++, cursor)
+            val page = load(target, false, number++, cursor, pageLimit)
             currentCoroutineContext().ensureActive()
             if (authRevision != null) {
                 val envelope = if (target.kind == "account-playlist") page.raw.optJSONObject("tracks") else page.raw
@@ -27,7 +28,7 @@ internal class NativeCatalogRepository(private val request: suspend (String, JSO
         return tracks.values.toList()
     }
 
-    suspend fun load(target: NativeRoute, refresh: Boolean, number: Int, cursor: String?): CatalogPage {
+    suspend fun load(target: NativeRoute, refresh: Boolean, number: Int, cursor: String?, pageLimit: Int = 50): CatalogPage {
         fun provider() = target.providerParams()
         val page = when (target.kind) {
             "home" -> homePage(target, request("provider_home", provider().put("refresh", refresh)))
@@ -46,7 +47,7 @@ internal class NativeCatalogRepository(private val request: suspend (String, JSO
             }
             "favorites", "recent", "account-playlists" -> {
                 val method = when (target.kind) { "favorites" -> "provider_favorite_songs"; "recent" -> "provider_account_recently_played"; else -> "provider_account_playlists" }
-                val value = request(method, provider().put("cursor", cursor ?: JSONObject.NULL).put("limit", 50))
+                val value = request(method, provider().put("cursor", cursor ?: JSONObject.NULL).put("limit", pageLimit))
                 val section = when (target.kind) {
                     "account-playlists" -> FeedSection(titleFor("playlist"), NativeModels.cards(value.optJSONArray("items"), "account-playlist"))
                     "recent" -> FeedSection(titleFor("song"), tracks = value.optJSONArray("items").objects().mapNotNull { it.optJSONObject("song")?.let(::Track) })
@@ -57,7 +58,7 @@ internal class NativeCatalogRepository(private val request: suspend (String, JSO
                     total = if (value.isNull("total")) null else value.optInt("total"), stale = value.optBoolean("stale"), raw = value)
             }
             "account-playlist" -> NativeModels.detail(target.kind, request("provider_account_playlist_tracks",
-                provider().put("playlist", JSONObject(target.playlist)).put("cursor", cursor ?: JSONObject.NULL).put("limit", 50)))
+                provider().put("playlist", JSONObject(target.playlist)).put("cursor", cursor ?: JSONObject.NULL).put("limit", pageLimit)))
             "playlist" -> NativeModels.detail(target.kind, if (target.playlist.isNotEmpty()) JSONObject(target.playlist)
                 else request("provider_playlist", provider().put("id", target.id)))
             "song" -> {

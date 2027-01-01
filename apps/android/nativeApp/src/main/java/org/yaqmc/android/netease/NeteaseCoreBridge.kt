@@ -27,6 +27,7 @@ internal class NeteaseCoreBridge(
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("native-ui", Context.MODE_PRIVATE)
     private val switchSerial = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var rustRepeatEnsured = false
 
     init {
         NeteaseRuntime.ensureInitialized(appContext)
@@ -36,11 +37,42 @@ internal class NeteaseCoreBridge(
 
     private fun restoreLastPlaybackIfNeeded() {
         if (player.active || kugouPlayer.active) return
-        val saved = org.yaqmc.android.media.PlaybackPersistence.loadLastPlayback(appContext) ?: return
-        when (saved.engine) {
+        val saved = org.yaqmc.android.media.PlaybackPersistence.loadLastPlayback(appContext)
+        when (saved?.engine) {
             "kugou" -> kugouPlayer.restoreSavedState(saved.queue, saved.currentIndex, saved.positionMs, saved.mode)
             "netease" -> player.restoreSavedState(saved.queue, saved.currentIndex, saved.positionMs, saved.mode)
+            // Rust Core restores its own persisted queue with snapshot.repeat verbatim (no RepeatMode::All
+            // compensation in bootstrap.rs/player.rs), so mark it unverified for the first Rust command.
+            else -> rustRepeatEnsured = false
         }
+    }
+
+    /**
+     * Enforces the app's unified 3-mode contract on Rust Core:
+     * - `repeat-one` keeps `RepeatMode::One`.
+     * - Both `sequential` and `shuffle` ALWAYS use `RepeatMode::All` so queues loop the full list.
+     *
+     * Necessary because Rust Core's `set_primary_playback_mode` forces `RepeatMode::Off` and
+     * `bootstrap.rs -> PlayerService::restore` restores `snapshot.repeat` verbatim.
+     */
+    private suspend fun ensureRustRepeatAllIfNeeded(
+        currentSnapshot: JSONObject? = null,
+        forceCheck: Boolean = false,
+        modeOverride: String? = null,
+    ): JSONObject? {
+        if (!forceCheck && rustRepeatEnsured) return currentSnapshot
+        val mode = modeOverride ?: org.yaqmc.android.media.PlaybackPersistence.loadMode(appContext)
+        val desiredRepeat = if (mode == "repeat-one") "one" else "all"
+        val currentRepeat = currentSnapshot?.optString("repeat")?.takeIf(String::isNotBlank)
+        if (currentRepeat == desiredRepeat) {
+            rustRepeatEnsured = true
+            return currentSnapshot
+        }
+        val fixed = runCatching {
+            delegate.invoke("player_set_repeat", JSONObject().put("mode", desiredRepeat), false) as? JSONObject
+        }.getOrNull()
+        rustRepeatEnsured = fixed != null
+        return fixed ?: currentSnapshot
     }
 
     private val client: NeteaseClient get() = NeteaseRuntime.client
@@ -60,13 +92,12 @@ internal class NeteaseCoreBridge(
             }
             "player_set_repeat" -> {
                 val r = params.optString("mode", "off")
+                val cur = org.yaqmc.android.media.PlaybackPersistence.loadMode(appContext)
                 val mode = when (r) {
                     "one" -> "repeat-one"
-                    "all" -> "repeat-all"
-                    else -> {
-                        if (org.yaqmc.android.media.PlaybackPersistence.loadMode(appContext) == "shuffle") "shuffle"
-                        else "sequential"
-                    }
+                    // Preserve shuffle when enforcing/receiving repeat-all so shuffle never degrades to sequential.
+                    "all" -> if (cur == "shuffle") "shuffle" else "repeat-all"
+                    else -> if (cur == "shuffle") "shuffle" else "sequential"
                 }
                 org.yaqmc.android.media.PlaybackPersistence.saveMode(appContext, mode)
             }
@@ -107,9 +138,19 @@ internal class NeteaseCoreBridge(
                 }
                 val result = delegate.invoke(method, params, host)
                 if (switchSerial.get() != mySwitch) return result
-                // Reapply persisted playback mode on Rust Core when switching back from NetEase/KuGou.
-                // Both sequential and shuffle always loop the full list on Rust Core via RepeatMode::All.
-                val (o, r) = org.yaqmc.android.media.PlaybackPersistence.splitMode(savedMode)
+                // Reapply playback mode on Rust Core, respecting an explicit request.shuffle flag
+                // (e.g. clicking "Shuffle Play" on a playlist while savedMode was sequential).
+                val explicitShuffle = if (request.has("shuffle")) request.optBoolean("shuffle") else null
+                val effectiveMode = when {
+                    explicitShuffle == true -> "shuffle"
+                    explicitShuffle == false -> "sequential"
+                    else -> savedMode
+                }
+                if (explicitShuffle != null) {
+                    org.yaqmc.android.media.PlaybackPersistence.saveMode(appContext, effectiveMode)
+                }
+                val (o, r) = org.yaqmc.android.media.PlaybackPersistence.splitMode(effectiveMode)
+                rustRepeatEnsured = false
                 when {
                     r == "one" -> runCatching { delegate.invoke("player_set_primary_playback_mode", JSONObject().put("mode", "repeat-one"), false) }
                     o == "shuffle" -> {
@@ -121,6 +162,7 @@ internal class NeteaseCoreBridge(
                         runCatching { delegate.invoke("player_set_repeat", JSONObject().put("mode", "all"), false) }
                     }
                 }
+                rustRepeatEnsured = true
                 return result
             }
         }
@@ -131,7 +173,10 @@ internal class NeteaseCoreBridge(
             if (CoreManager.activeEngineOwner.engine != CoreManager.PlaybackEngine.RUST) {
                 CoreManager.switchPlaybackEngine(CoreManager.PlaybackEngine.RUST)
             }
-            return delegate.invoke(method, params, host)
+            rustRepeatEnsured = false
+            val result = delegate.invoke(method, params, host)
+            ensureRustRepeatAllIfNeeded(forceCheck = true)
+            return result
         }
 
         if (kugouPlayer.active) {
@@ -314,14 +359,54 @@ internal class NeteaseCoreBridge(
         if (!isNetease) {
             if (method == "player_set_primary_playback_mode") {
                 val requestedMode = params.optString("mode", "sequential")
-                val primaryResult = delegate.invoke(method, params, host)
+                val primaryResult = delegate.invoke(method, params, host) as? JSONObject
+                rustRepeatEnsured = false
                 return if (requestedMode in setOf("sequential", "shuffle")) {
                     // Keep list looping enabled in both sequential and shuffle without a separate UI setting.
-                    runCatching { delegate.invoke("player_set_repeat", JSONObject().put("mode", "all"), false) }
-                        .getOrDefault(primaryResult)
+                    ensureRustRepeatAllIfNeeded(primaryResult, forceCheck = true, modeOverride = requestedMode)
+                        ?: primaryResult
                 } else {
+                    rustRepeatEnsured = true
                     primaryResult
                 }
+            }
+            if (method == "player_set_shuffle") {
+                val shuffleResult = delegate.invoke(method, params, host) as? JSONObject
+                val targetMode = if (params.optBoolean("enabled", false)) "shuffle" else "sequential"
+                rustRepeatEnsured = false
+                return ensureRustRepeatAllIfNeeded(shuffleResult, forceCheck = true, modeOverride = targetMode)
+                    ?: shuffleResult
+            }
+            if (method == "player_set_repeat") {
+                val requestedRepeat = params.optString("mode", "off")
+                if (requestedRepeat == "off") {
+                    // App's 3-mode UX always loops the full list in sequential/shuffle.
+                    val fixed = delegate.invoke("player_set_repeat", JSONObject().put("mode", "all"), host)
+                    rustRepeatEnsured = true
+                    return fixed
+                }
+                val res = delegate.invoke(method, params, host)
+                rustRepeatEnsured = true
+                return res
+            }
+            if (method in setOf(
+                    "player_snapshot",
+                    "player_play",
+                    "player_toggle",
+                    "player_next",
+                    "player_previous",
+                    "player_play_queue_entry",
+                    "player_play_from_queue",
+                )
+            ) {
+                val res = delegate.invoke(method, params, host) as? JSONObject
+                if (res != null && (!rustRepeatEnsured || method != "player_snapshot")) {
+                    val expectedRepeat = if (org.yaqmc.android.media.PlaybackPersistence.loadMode(appContext) == "repeat-one") "one" else "all"
+                    if (!rustRepeatEnsured || res.optString("repeat") != expectedRepeat) {
+                        return ensureRustRepeatAllIfNeeded(res, forceCheck = true) ?: res
+                    }
+                }
+                return res
             }
             if (providerId == "qqmusic") {
                 val profileId = params.optString("profileId").ifBlank { "default" }

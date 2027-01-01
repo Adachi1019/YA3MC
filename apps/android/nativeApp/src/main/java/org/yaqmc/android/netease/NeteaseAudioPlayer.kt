@@ -670,6 +670,7 @@ internal class NeteaseAudioPlayer(
             shuffleOrder.appendShuffled(addedIds, currentEntryId())
         }
         markQueueDirty()
+        persistPlaybackState()
         mainHandler.post { invalidatePreQueuedNextItem() }
         return emitAndReturnSnapshot()
     }

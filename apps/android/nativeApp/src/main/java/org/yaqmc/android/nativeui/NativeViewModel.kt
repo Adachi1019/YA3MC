@@ -837,8 +837,15 @@ internal class NativeViewModel(application: Application, val core: NativeCoreApi
                 val tracks = when {
                     item.kind == "account-playlist" -> completePlaybackTracks(source.copy(playlist = item.json.toString()))
                     item.previewOnly -> completePlaybackTracks(source)
-                    item.json.optJSONArray("tracks") != null -> NativeModels.detail(item.kind, item.json)
-                        .tracks
+                    item.json.optJSONArray("tracks") != null -> {
+                        val embedded = NativeModels.detail(item.kind, item.json).tracks
+                        val expectedTotal = item.json.optInt("trackCount", item.json.optInt("songCount", 0))
+                        if (item.kind == "playlist" && expectedTotal > embedded.size) {
+                            completePlaybackTracks(source)
+                        } else {
+                            embedded
+                        }
+                    }
                     else -> completePlaybackTracks(source)
                 }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
